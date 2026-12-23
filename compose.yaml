@@ -1,0 +1,23 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    # Expose only on the LAN/VPN-facing host; never publish publicly.
+    ports:
+      - "8000:8000"
+    environment:
+      SCHIMUDTACCESS_DATABASE_PATH: /data/schimudtaccess.db
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
