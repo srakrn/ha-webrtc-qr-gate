@@ -562,7 +562,8 @@ button:disabled,
 
 .form-row select,
 .form-row input[type="text"],
-.form-row input[type="number"] {
+.form-row input[type="number"],
+.form-row input[type="datetime-local"] {
   flex: 1 1 200px;
   width: auto;
 }
@@ -1716,7 +1717,8 @@ legend {
   .form-row label,
   .form-row select,
   .form-row input[type="text"],
-  .form-row input[type="number"] {
+  .form-row input[type="number"],
+  .form-row input[type="datetime-local"] {
     flex: 1 1 100%;
   }
 

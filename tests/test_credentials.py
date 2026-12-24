@@ -213,6 +213,65 @@ def test_credential_type_policy_validation(tmp_path: Path) -> None:
         )
 
 
+def test_update_valid_until_extends_and_expires_immediately(tmp_path: Path) -> None:
+    engine, clock = make_engine(tmp_path)
+    issued = engine.create_credential(
+        name="Visitor",
+        credential_type=CredentialType.TEMPORARY,
+        valid_until=T0 + timedelta(hours=2),
+    )
+    extended = engine.update_valid_until(issued.credential.id, T0 + timedelta(hours=5))
+    assert extended.valid_until == T0 + timedelta(hours=5)
+    assert extended.token_hash == issued.credential.token_hash
+    assert engine.get_credential(issued.credential.id) == extended
+
+    clock.advance(hours=3)
+    decision = engine.evaluate(issued.credential.token_hash)
+    assert decision.authorised is True
+
+    with pytest.raises(CredentialValidationError, match="after valid_from"):
+        engine.update_valid_until(issued.credential.id, T0)
+    with pytest.raises(CredentialValidationError, match="in the future"):
+        engine.update_valid_until(issued.credential.id, T0 + timedelta(hours=2))
+    with pytest.raises(CredentialValidationError, match="require valid_until"):
+        engine.update_valid_until(issued.credential.id, None)
+
+    engine.update_valid_until(issued.credential.id, T0 + timedelta(hours=4))
+    clock.advance(hours=2)
+    expired = engine.evaluate(issued.credential.token_hash)
+    assert expired.reason is DenialReason.EXPIRED
+
+
+def test_update_valid_until_handles_optional_and_unsupported_credentials(
+    tmp_path: Path,
+) -> None:
+    engine, _clock = make_engine(tmp_path)
+    limited = engine.create_credential(
+        name="Limited",
+        credential_type=CredentialType.LIMITED_USE,
+        max_uses=2,
+    )
+    expiry = T0 + timedelta(days=1)
+    assert engine.update_valid_until(limited.credential.id, expiry).valid_until == expiry
+    assert engine.update_valid_until(limited.credential.id, None).valid_until is None
+
+    permanent = engine.create_credential(name="Permanent", credential_type=CredentialType.PERMANENT)
+    with pytest.raises(CredentialValidationError, match="do not have an expiry"):
+        engine.update_valid_until(permanent.credential.id, expiry)
+
+    revoked = engine.create_credential(
+        name="Revoked",
+        credential_type=CredentialType.TEMPORARY,
+        valid_until=T0 + timedelta(days=2),
+    ).credential
+    engine.revoke_credential(revoked.id)
+    with pytest.raises(CredentialValidationError, match="revoked credentials"):
+        engine.update_valid_until(revoked.id, T0 + timedelta(days=3))
+
+    with pytest.raises(CredentialNotFoundError):
+        engine.update_valid_until("missing", expiry)
+
+
 def test_all_credential_types_create_and_persist(tmp_path: Path) -> None:
     engine, _clock = make_engine(tmp_path)
     window = RecurringWindow(days=frozenset({0, 1}), start=time(9), end=time(17))

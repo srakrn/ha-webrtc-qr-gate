@@ -527,6 +527,72 @@ def test_credential_creation_form_parses_recurring_windows(tmp_path: Path) -> No
         assert len(credential.recurring_windows) == 2
 
 
+def test_web_updates_credential_expiry(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    expires = datetime(2027, 1, 1, 5, 0, tzinfo=UTC)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        credential = application.state.credential_engine.create_credential(
+            name="Visitor",
+            credential_type=CredentialType.TEMPORARY,
+            valid_until=expires,
+        ).credential
+        detail = client.get(f"/admin/credentials/{credential.id}")
+        assert detail.status_code == 200
+        assert f"/admin/credentials/{credential.id}/expiry" in detail.text
+        assert 'value="2027-01-01T12:00"' in detail.text
+
+        forbidden = client.post(
+            f"/admin/credentials/{credential.id}/expiry",
+            data={"valid_until": "2027-02-01T15:30"},
+        )
+        assert forbidden.status_code == 403
+
+        updated = client.post(
+            f"/admin/credentials/{credential.id}/expiry",
+            data={"csrf_token": user.csrf_token, "valid_until": "2027-02-01T15:30"},
+            follow_redirects=False,
+        )
+        assert updated.status_code == 303
+        assert updated.headers["location"].endswith("?notice=expiry_updated")
+        loaded = application.state.credential_engine.get_credential(credential.id)
+        assert loaded is not None
+        assert loaded.valid_until == datetime(2027, 2, 1, 8, 30, tzinfo=UTC)
+
+        detail_after = client.get(f"/admin/credentials/{credential.id}")
+        assert "01 Feb 2027, 15:30" in detail_after.text
+        assert 'value="2027-02-01T15:30"' in detail_after.text
+
+        past = client.post(
+            f"/admin/credentials/{credential.id}/expiry",
+            data={"csrf_token": user.csrf_token, "valid_until": "2020-01-01T00:00"},
+        )
+        assert past.status_code == 400
+        assert "valid_until must be" in past.text
+
+        blank = client.post(
+            f"/admin/credentials/{credential.id}/expiry",
+            data={"csrf_token": user.csrf_token, "valid_until": ""},
+        )
+        assert blank.status_code == 400
+        assert "temporary credentials require valid_until" in blank.text
+
+        invalid = client.post(
+            f"/admin/credentials/{credential.id}/expiry",
+            data={"csrf_token": user.csrf_token, "valid_until": "not-a-date"},
+        )
+        assert invalid.status_code == 400
+        assert "invalid date/time value" in invalid.text
+
+        missing = client.post(
+            "/admin/credentials/missing/expiry",
+            data={"csrf_token": user.csrf_token, "valid_until": "2027-02-01T15:30"},
+        )
+        assert missing.status_code == 404
+
+
 def test_unknown_credential_detail_returns_404(tmp_path: Path) -> None:
     settings = web_settings(tmp_path)
     application = create_app(settings)

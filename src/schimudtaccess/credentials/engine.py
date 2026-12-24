@@ -229,6 +229,48 @@ class CredentialEngine:
         except (DatabaseError, sqlite3.Error) as exc:
             raise CredentialStoreError("failed to revoke credential") from exc
 
+    def update_valid_until(self, credential_id: str, valid_until: datetime | None) -> Credential:
+        """Change when an existing credential expires without replacing its token."""
+        now = self._now()
+        normalized = None if valid_until is None else _coerce_datetime(valid_until, "valid_until")
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                row = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                if row is None:
+                    raise CredentialNotFoundError(credential_id)
+                current = _row_to_credential(row)
+                if current.revoked_at is not None:
+                    raise CredentialValidationError("revoked credentials cannot be modified")
+                if current.credential_type is CredentialType.PERMANENT:
+                    raise CredentialValidationError(
+                        "permanent credentials do not have an expiry date"
+                    )
+                if normalized is None:
+                    if current.credential_type is CredentialType.TEMPORARY:
+                        raise CredentialValidationError("temporary credentials require valid_until")
+                else:
+                    if normalized <= current.valid_from:
+                        raise CredentialValidationError("valid_until must be after valid_from")
+                    if normalized <= now:
+                        raise CredentialValidationError("valid_until must be in the future")
+                conn.execute(
+                    "UPDATE credentials SET valid_until = ? WHERE id = ?",
+                    (_format_optional_timestamp(normalized), credential_id),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                assert updated is not None
+                return _row_to_credential(updated)
+        except CredentialNotFoundError:
+            raise
+        except (CredentialValidationError, DatabaseError, sqlite3.Error) as exc:
+            if isinstance(exc, CredentialValidationError):
+                raise
+            raise CredentialStoreError("failed to update expiry") from exc
+
     def assign_action_set(self, credential_id: str, action_set_id: str) -> Credential:
         """Assign an existing enabled action set without changing the QR token."""
         cleaned = action_set_id.strip()

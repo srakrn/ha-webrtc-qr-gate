@@ -116,12 +116,22 @@ def _weekdays_filter(value: object) -> str:
     return ", ".join(_WEEKDAYS[day] for day in days) or "—"
 
 
+def _datetime_local_filter(value: object, timezone_name: str) -> str:
+    if not isinstance(value, datetime):
+        return ""
+    try:
+        return value.astimezone(ZoneInfo(timezone_name)).strftime("%Y-%m-%dT%H:%M")
+    except (ValueError, KeyError):
+        return ""
+
+
 def _label_filter(value: object, labels: dict[str, str]) -> str:
     raw = str(value) if value is not None else ""
     return labels.get(raw, raw.replace("_", " ").capitalize() or "—")
 
 
 templates.env.filters["localtime"] = _localtime_filter
+templates.env.filters["datetime_local"] = _datetime_local_filter
 templates.env.filters["weekdays"] = _weekdays_filter
 templates.env.filters["credential_type_label"] = lambda value: _label_filter(
     value, _CREDENTIAL_TYPE_LABELS
@@ -147,6 +157,7 @@ _NOTICE_MESSAGES = {
     "lens_saved": "Lens correction saved for the next scanner start.",
     "lens_reset": "Environment lens settings restored for the next scanner start.",
     "revoked": "Credential revoked.",
+    "expiry_updated": "Credential expiry updated.",
     "action_saved": "Action set saved.",
     "action_deleted": "Action set deleted.",
     "action_assigned": "Credential action set updated.",
@@ -1087,6 +1098,31 @@ async def credential_revoke(
             status_code=503, detail="Credential storage is currently unavailable."
         ) from None
     return _redirect(f"/admin/credentials/{credential_id}?notice=revoked")
+
+
+@router.post("/admin/credentials/{credential_id}/expiry")
+async def credential_update_expiry(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> RedirectResponse:
+    form = await _form_and_csrf(request, user)
+    settings: Settings = request.app.state.settings
+    try:
+        valid_until = parse_local_datetime(_text(form, "valid_until"), settings.timezone)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    try:
+        _engine(request).update_valid_until(credential_id, valid_until)
+    except CredentialNotFoundError:
+        raise HTTPException(status_code=404, detail="Credential not found.") from None
+    except CredentialValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    return _redirect(f"/admin/credentials/{credential_id}?notice=expiry_updated")
 
 
 @router.post("/admin/credentials/{credential_id}/action-set")
