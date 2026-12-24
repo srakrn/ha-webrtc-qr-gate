@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from schimudtaccess.actions import (
+    ActionSetInUseError,
+    ActionSetStore,
+    ActionValidationError,
+)
+from schimudtaccess.credentials import CredentialEngine, CredentialType, DenialReason
+from schimudtaccess.db import Database
+
+T0 = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
+
+
+def make_store(tmp_path: Path) -> tuple[ActionSetStore, CredentialEngine]:
+    database = Database(tmp_path / "state.db")
+    database.migrate()
+    return (
+        ActionSetStore(database, clock=lambda: T0),
+        CredentialEngine(database, clock=lambda: T0),
+    )
+
+
+def test_action_set_crud_order_and_plan_resolution(tmp_path: Path) -> None:
+    store, _engine = make_store(tmp_path)
+    created = store.create_set(
+        name="Carport entry",
+        cooldown_seconds=30,
+        automations=["automation.announce_visitor", "automation.open_carport"],
+    )
+    assert created.name == "Carport entry"
+    assert created.enabled is True
+    assert created.automations == (
+        "automation.announce_visitor",
+        "automation.open_carport",
+    )
+    plan = store.resolve_plan(created.id)
+    assert plan is not None
+    assert [action.automation for action in plan.actions] == list(created.automations)
+
+    updated = store.update_set(
+        created.id,
+        name="Carport visitor",
+        cooldown_seconds=12.5,
+        automations=["automation.other"],
+        enabled=False,
+    )
+    assert updated.cooldown_seconds == 12.5
+    assert updated.enabled is False
+    assert store.resolve_plan(created.id) is None
+
+    store.delete_set(created.id)
+    assert store.get_set(created.id) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "cooldown", "automations"),
+    [
+        ("", 30, ["automation.a"]),
+        ("bad/name", 30, ["automation.a"]),
+        ("Entry", 0, ["automation.a"]),
+        ("Entry", 86401, ["automation.a"]),
+        ("Entry", 30, []),
+        ("Entry", 30, ["light.kitchen"]),
+        ("Entry", 30, ["automation.Bad"]),
+        ("Entry", 30, ["automation.a", "automation.a"]),
+    ],
+)
+def test_action_set_validation(
+    tmp_path: Path, name: str, cooldown: float, automations: list[str]
+) -> None:
+    store, _engine = make_store(tmp_path)
+    with pytest.raises(ActionValidationError):
+        store.create_set(name=name, cooldown_seconds=cooldown, automations=automations)
+
+
+def test_duplicate_name_is_rejected(tmp_path: Path) -> None:
+    store, _engine = make_store(tmp_path)
+    store.create_set(name="Entry", cooldown_seconds=30, automations=["automation.a"])
+    with pytest.raises(ActionValidationError, match="already exists"):
+        store.create_set(name="Entry", cooldown_seconds=10, automations=["automation.b"])
+
+
+def test_referenced_action_set_cannot_be_deleted(tmp_path: Path) -> None:
+    store, engine = make_store(tmp_path)
+    entry = store.create_set(name="Entry", cooldown_seconds=30, automations=["automation.a"])
+    failure = store.create_set(name="Failure", cooldown_seconds=60, automations=["automation.b"])
+    credential = engine.create_credential(
+        name="Visitor",
+        credential_type=CredentialType.PERMANENT,
+        action_set_id=entry.id,
+    ).credential
+    store.set_failure_binding(DenialReason.UNKNOWN_CREDENTIAL, failure.id)
+
+    assert store.references(entry.id).credentials == 1
+    assert store.references(failure.id).failure_rule is True
+    with pytest.raises(ActionSetInUseError):
+        store.delete_set(entry.id)
+    with pytest.raises(ActionSetInUseError):
+        store.delete_set(failure.id)
+
+    engine.assign_action_set(credential.id, failure.id)
+    with pytest.raises(ActionValidationError):
+        store.set_failure_binding(DenialReason.EXPIRED, "missing")
+
+
+def test_failure_bindings_require_enabled_sets_and_clear(tmp_path: Path) -> None:
+    store, _engine = make_store(tmp_path)
+    entry = store.create_set(name="Entry", cooldown_seconds=30, automations=["automation.a"])
+    disabled = store.create_set(
+        name="Disabled", cooldown_seconds=30, automations=["automation.b"], enabled=False
+    )
+    with pytest.raises(ActionValidationError):
+        store.set_failure_binding(DenialReason.EXPIRED, disabled.id)
+    with pytest.raises(ActionValidationError):
+        store.set_failure_binding(DenialReason.ENGINE_UNAVAILABLE, entry.id)
+
+    store.set_failure_binding(DenialReason.UNKNOWN_CREDENTIAL, entry.id)
+    assert store.failure_plan(DenialReason.UNKNOWN_CREDENTIAL) is not None
+    assert store.failure_bindings()[DenialReason.UNKNOWN_CREDENTIAL].id == entry.id
+    assert store.failure_plan(DenialReason.ENGINE_UNAVAILABLE) is None
+
+    store.clear_failure_binding(DenialReason.UNKNOWN_CREDENTIAL)
+    assert store.failure_plan(DenialReason.UNKNOWN_CREDENTIAL) is None
+
+
+def test_disabling_failure_set_stops_failure_actions(tmp_path: Path) -> None:
+    store, _engine = make_store(tmp_path)
+    entry = store.create_set(name="Entry", cooldown_seconds=30, automations=["automation.a"])
+    store.set_failure_binding(DenialReason.EXPIRED, entry.id)
+    store.update_set(
+        entry.id,
+        name=entry.name,
+        cooldown_seconds=30,
+        automations=list(entry.automations),
+        enabled=False,
+    )
+    assert store.failure_plan(DenialReason.EXPIRED) is None

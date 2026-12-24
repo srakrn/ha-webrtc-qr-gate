@@ -39,7 +39,6 @@
           <th>ID</th>
           <th>Time</th>
           <th>Credential</th>
-          <th>Access point</th>
           <th>Result</th>
           <th>Reason</th>
           <th>Action set</th>
@@ -64,7 +63,6 @@
               </div>
             {% endif %}
           </td>
-          <td data-label="Access point">{{ event.access_point }}</td>
           <td data-label="Result">{% if event.authorised %}<span class="result good">Authorised</span>{% else %}<span class="result bad">Denied</span>{% endif %}</td>
           <td data-label="Reason">{{ event.denial_reason | denial_reason_label if event.denial_reason else "—" }}</td>
         </tr>

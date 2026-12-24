@@ -13,7 +13,7 @@ from httpx import Response
 from oidc_fake import FakeOidcProvider
 from schimudtaccess.auth import AuthService, OidcClient, SessionSigner, SessionUser
 from schimudtaccess.config import Settings
-from schimudtaccess.credentials import CredentialType, token_hash
+from schimudtaccess.credentials import CredentialType, DenialReason, token_hash
 from schimudtaccess.local_auth import hash_password
 from schimudtaccess.main import create_app
 from schimudtaccess.scanner.calibration import settings_with_saved_lens_correction
@@ -22,24 +22,8 @@ ADMIN_GROUP = "app_schimudtaccess_admin"
 
 
 def web_settings(tmp_path: Path, **overrides: object) -> Settings:
-    actions_path = tmp_path / "actions.toml"
-    if not actions_path.exists():
-        actions_path.write_text(
-            """version = 1
-
-[actions.open_gate]
-kind = "ha_automation"
-automation = "automation.open_carport"
-
-[action_sets.carport_entry]
-cooldown_seconds = 30
-actions = ["open_gate"]
-""",
-            encoding="utf-8",
-        )
     values: dict[str, object] = {
         "database_path": tmp_path / "state.db",
-        "actions_config_path": actions_path,
         "oidc_issuer": "https://idp.test",
         "oidc_client_id": "schimudtaccess-client",
         "oidc_client_secret": "test-client-secret",
@@ -53,6 +37,15 @@ actions = ["open_gate"]
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+def create_entry_action(application) -> str:
+    action_set = application.state.action_store.create_set(
+        name="Carport entry",
+        cooldown_seconds=30,
+        automations=["automation.open_carport"],
+    )
+    return action_set.id
 
 
 def session_cookie(settings: Settings) -> tuple[SessionUser, str]:
@@ -338,6 +331,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
     application = create_app(settings)
     user, token = session_cookie(settings)
     with TestClient(application) as client:
+        action_set_id = create_entry_action(application)
         install_session(client, settings, token)
         dashboard = client.get("/admin")
         assert dashboard.status_code == 200
@@ -355,8 +349,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
             data={
                 "name": "Visitor One",
                 "credential_type": "temporary",
-                "permitted_access_points": "carport_gate",
-                "action_set": "carport_entry",
+                "action_set_id": action_set_id,
             },
         )
         assert without_csrf.status_code == 403
@@ -366,8 +359,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
                 "csrf_token": "wrong",
                 "name": "Visitor One",
                 "credential_type": "temporary",
-                "permitted_access_points": "carport_gate",
-                "action_set": "carport_entry",
+                "action_set_id": action_set_id,
             },
         )
         assert with_wrong_csrf.status_code == 403
@@ -378,8 +370,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
                 "csrf_token": csrf,
                 "name": "Visitor One",
                 "credential_type": "temporary",
-                "permitted_access_points": "carport_gate",
-                "action_set": "carport_entry",
+                "action_set_id": action_set_id,
                 "valid_from": "",
                 "valid_until": "2027-01-01T12:00",
                 "max_uses": "",
@@ -441,8 +432,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
                 "csrf_token": csrf,
                 "name": "Bad",
                 "credential_type": "limited_use",
-                "permitted_access_points": "carport_gate",
-                "action_set": "carport_entry",
+                "action_set_id": action_set_id,
                 "valid_from": "",
                 "valid_until": "",
                 "max_uses": "",
@@ -454,7 +444,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
         assert "limited_use credentials require max_uses" in invalid.text
         assert len(engine.list_credentials(include_revoked=True)) == 1
 
-        engine.redeem(credential.token_hash, "carport_gate")
+        engine.redeem(credential.token_hash)
         audit_page = client.get("/admin/audit")
         assert audit_page.status_code == 200
         assert "Authorised" in audit_page.text
@@ -501,15 +491,15 @@ def test_credential_creation_form_parses_recurring_windows(tmp_path: Path) -> No
     application = create_app(settings)
     user, token = session_cookie(settings)
     with TestClient(application) as client:
+        action_set_id = create_entry_action(application)
         install_session(client, settings, token)
         response = client.post(
             "/admin/credentials/new",
             data={
                 "csrf_token": user.csrf_token,
+                "action_set_id": action_set_id,
                 "name": "Cleaner",
                 "credential_type": "recurring",
-                "permitted_access_points": "carport_gate",
-                "action_set": "carport_entry",
                 "valid_from": "",
                 "valid_until": "",
                 "max_uses": "5",
@@ -542,3 +532,100 @@ def test_web_stylesheet_is_served(tmp_path: Path) -> None:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/css")
         assert "--accent" in response.text
+
+
+def test_web_configures_action_sets_failures_and_credential_assignment(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        store = application.state.action_store
+
+        forbidden = client.post(
+            "/admin/actions/new",
+            data={"name": "Entry", "cooldown_seconds": "30", "automations": "automation.a"},
+        )
+        assert forbidden.status_code == 403
+
+        created = client.post(
+            "/admin/actions/new",
+            data={
+                "csrf_token": user.csrf_token,
+                "name": "Carport entry",
+                "cooldown_seconds": "30",
+                "automations": "automation.announce_visitor\nautomation.open_carport",
+                "enabled": "on",
+            },
+            follow_redirects=False,
+        )
+        assert created.status_code == 303
+        action_sets = store.list_sets()
+        assert len(action_sets) == 1
+        entry = action_sets[0]
+        assert created.headers["location"].startswith(f"/admin/actions/{entry.id}")
+        assert entry.automations == ("automation.announce_visitor", "automation.open_carport")
+
+        listing = client.get("/admin/actions")
+        assert listing.status_code == 200
+        assert "Carport entry" in listing.text
+        assert "automation.open_carport" in listing.text
+        assert "Failure actions" in listing.text
+
+        credential = application.state.credential_engine.create_credential(
+            name="Visitor",
+            credential_type=CredentialType.PERMANENT,
+            action_set_id=entry.id,
+        ).credential
+        delete_in_use = client.post(
+            f"/admin/actions/{entry.id}",
+            data={"csrf_token": user.csrf_token, "action": "delete"},
+        )
+        assert delete_in_use.status_code == 400
+        assert "still referenced" in delete_in_use.text
+
+        second = store.create_set(
+            name="Standby", cooldown_seconds=10, automations=["automation.standby"]
+        )
+        assigned = client.post(
+            f"/admin/credentials/{credential.id}/action-set",
+            data={"csrf_token": user.csrf_token, "action_set_id": second.id},
+            follow_redirects=False,
+        )
+        assert assigned.status_code == 303
+        loaded = application.state.credential_engine.get_credential(credential.id)
+        assert loaded is not None and loaded.action_set_id == second.id
+
+        bound = client.post(
+            "/admin/actions/failures/unknown_credential",
+            data={"csrf_token": user.csrf_token, "action_set_id": entry.id},
+            follow_redirects=False,
+        )
+        assert bound.status_code == 303
+        assert store.failure_plan(DenialReason.UNKNOWN_CREDENTIAL) is not None
+
+        cleared = client.post(
+            "/admin/actions/failures/unknown_credential",
+            data={"csrf_token": user.csrf_token, "action_set_id": ""},
+            follow_redirects=False,
+        )
+        assert cleared.status_code == 303
+        assert store.failure_plan(DenialReason.UNKNOWN_CREDENTIAL) is None
+
+        disabled = client.post(
+            f"/admin/actions/{entry.id}",
+            data={
+                "csrf_token": user.csrf_token,
+                "action": "save",
+                "name": "Carport entry",
+                "cooldown_seconds": "45",
+                "automations": "automation.announce_visitor",
+            },
+            follow_redirects=False,
+        )
+        assert disabled.status_code == 303
+        updated = store.get_set(entry.id)
+        assert updated is not None
+        assert updated.enabled is False
+        assert updated.cooldown_seconds == 45
+        assert updated.automations == ("automation.announce_visitor",)

@@ -12,9 +12,10 @@ Read this file, [ROADMAP.md](ROADMAP.md) and the current phase before changing c
 ## Current state and phase gate
 
 - The project has **Phases 3 and 4 implemented**, with the gate-specific action
-  flow replaced by configurable actions (ADR 0013): the server-rendered admin UI
-  with OIDC/local authentication (ADR 0009/0012), MQTT publishing and trusted
-  TOML action sets. Phase 0 discovery is in `docs/discovery/`; ADR 0002 waived optical
+  flow replaced by configurable actions (ADR 0013/0014): the server-rendered
+  admin UI with OIDC/local authentication (ADR 0009/0012), MQTT publishing and
+  database-backed action sets managed in the web interface. Access points have
+  been removed. Phase 0 discovery is in `docs/discovery/`; ADR 0002 waived optical
   validation for v0 on the assumption QR recognition works, but the assumption
   is still unverified.
 - The scanner worker consumes go2rtc RTSP only, decodes QR codes with
@@ -22,12 +23,12 @@ Read this file, [ROADMAP.md](ROADMAP.md) and the current phase before changing c
   `schimudtaccess:v1:<token>` and compact `sa:v2:<token>` payloads (see
   ADR 0005/0006/0010). It defaults to `dry_run=true`; no physical gate
   actuation is approved. With `dry_run=false`, authorised scans invoke the
-  configured action sets and Home Assistant automation triggers exactly once.
+  assigned action set and its Home Assistant automation triggers exactly once.
 - The credential engine (`schimudtaccess.credentials` and `schimudtaccess.db`)
   provides SQLite migrations, secure token issuance (hashes only), credential
   types and validation, expiry/revocation/usage limits, recurring windows,
   atomic redemption and audit logging (ADR 0007).
-- The action flow (`schimudtaccess.action_config`, `action_dispatch`, `access`,
+- The action flow (`schimudtaccess.actions`, `action_dispatch`, `access`,
   `publisher`, `runtime`, `supervisor`) resolves server-side action sets,
   atomically claims persistent per-credential cooldowns, reserves usage, invokes
   each Home Assistant automation at most once without retry, audits every

@@ -9,10 +9,8 @@ services:
       - "${SCHIMUDTACCESS_COMPOSE_BIND_IP:-127.0.0.1}:8000:8000"
     environment:
       SCHIMUDTACCESS_DATABASE_PATH: /data/schimudtaccess.db
-      SCHIMUDTACCESS_ACTIONS_CONFIG_PATH: /config/actions.toml
     volumes:
       - "${SCHIMUDTACCESS_COMPOSE_DATA_SOURCE:-data}:/data"
-      - "./config:/config:ro"
     healthcheck:
       test:
         - CMD

@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Actions — SchimudtACCESS{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div>
+    <p class="eyebrow">Configuration</p>
+    <h1>Actions</h1>
+    <p class="page-intro">Action sets list the Home Assistant automations to trigger after a scan. Changes apply to the next scan.</p>
+  </div>
+  <a class="button" href="/admin/actions/new">New action set</a>
+</header>
+
+<section class="panel">
+  <h2>Action sets</h2>
+  {% if action_sets %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Cooldown</th>
+          <th>Automations</th>
+          <th>Status</th>
+          <th>References</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in action_sets %}
+        <tr>
+          <td data-label="Name"><a class="row-title" href="/admin/actions/{{ item.id }}">{{ item.name }}</a></td>
+          <td data-label="Cooldown" class="num">{{ "%g" | format(item.cooldown_seconds) }} s</td>
+          <td data-label="Automations">
+            {% for automation in item.automations %}<span class="mono">{{ automation }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}
+          </td>
+          <td data-label="Status">{% if item.enabled %}<span class="result good">Enabled</span>{% else %}<span class="result">Disabled</span>{% endif %}</td>
+          <td data-label="References">{{ references[item.id].credentials }} credential{{ "" if references[item.id].credentials == 1 else "s" }}{% if references[item.id].failure_rule %}, failure rule{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    <h3>No action sets configured</h3>
+    <p>Create an action set before issuing credentials. Credentials without an enabled set fail closed.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Failure actions</h2>
+  <p class="help">These actions run when a valid-looking SchimudtAccess credential is denied. Anyone can present such a credential, so do <strong>not</strong> bind an automation that can open physical access here.</p>
+  {% for reason in failure_reasons %}
+  {% set binding = failure_bindings.get(reason) %}
+  <form method="post" action="/admin/actions/failures/{{ reason.value }}" class="form-row">
+    <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+    <label for="failure-{{ reason.value }}">{{ reason.value | denial_reason_label }}</label>
+    <select id="failure-{{ reason.value }}" name="action_set_id">
+      <option value="">No failure action</option>
+      {% for item in enabled_action_sets %}
+      <option value="{{ item.id }}" {% if binding and binding.id == item.id %}selected{% endif %}>{{ item.name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="small">Save</button>
+  </form>
+  {% endfor %}
+</section>
+{% endblock %}

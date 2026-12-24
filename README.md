@@ -167,11 +167,12 @@ SchimudtACCESS is a physical security system, not a convenience automation.
   `SCHIMUDTACCESS_AUDIT_RETENTION_DAYS`.
 - Keep `.env`, the SQLite database and backups out of version control.
 - Action dispatch is disabled by default (`SCHIMUDTACCESS_DRY_RUN=true`).
-  Configure actions in a trusted TOML file (`docs/actions.md`). The service
+  Configure Home Assistant action sets in the admin web interface (`docs/actions.md`). The service
   invokes each action once, never retries, and records every attempt. It can
   only report that Home Assistant accepted an automation trigger; what the
   automation does, including any physical gate movement, remains trusted Home
-  Assistant configuration.
+  Assistant configuration. Credentials have no location permission; they
+  authorise a validity/schedule check and select one action set.
 - Each credential has a persistent cooldown. A repeated scan within the action
   set's cooldown, or while a dispatch is still in flight, does not consume a use
   or invoke another action, including after a service restart.

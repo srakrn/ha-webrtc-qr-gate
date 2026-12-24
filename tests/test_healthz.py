@@ -41,7 +41,7 @@ def test_healthz_survives_misconfigured_embedded_scanner(monkeypatch) -> None:
     assert getattr(application.state, "scanner_thread", None) is None
 
 
-def test_action_registry_is_exposed_without_configuration(monkeypatch, tmp_path) -> None:
+def test_action_store_is_exposed_without_configuration(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("SCHIMUDTACCESS_DATABASE_PATH", str(tmp_path / "state.db"))
     monkeypatch.setenv("SCHIMUDTACCESS_SCANNER_ENABLED", "false")
     application = create_app()
@@ -49,11 +49,11 @@ def test_action_registry_is_exposed_without_configuration(monkeypatch, tmp_path)
     with TestClient(application) as client:
         response = client.get("/healthz")
         supervisor = application.state.scanner_supervisor
-        registry = application.state.action_registry
+        store = application.state.action_store
 
     assert response.status_code == 200
     assert supervisor.running is False
-    assert registry.configuration.action_sets == {}
+    assert store.list_sets() == []
 
 
 def test_lifespan_migrates_database_and_exposes_engine(monkeypatch, tmp_path) -> None:
@@ -69,7 +69,7 @@ def test_lifespan_migrates_database_and_exposes_engine(monkeypatch, tmp_path) ->
     assert response.status_code == 200
     assert ready.status_code == 200
     assert ready.json() == {"status": "ready"}
-    assert engine.database.schema_versions() == (1, 2, 3, 4, 5)
+    assert engine.database.schema_versions() == (1, 2, 3, 4, 5, 6)
     assert (tmp_path / "state.db").exists()
 
 
@@ -82,7 +82,7 @@ def test_lifespan_keeps_health_up_when_database_unavailable(monkeypatch, tmp_pat
         response = client.get("/healthz")
         ready = client.get("/readyz")
         engine = application.state.credential_engine
-        decision = engine.evaluate("a" * 64, "carport_gate")
+        decision = engine.evaluate("a" * 64)
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -108,9 +108,8 @@ def test_lifespan_prunes_audit_events_past_retention(monkeypatch, tmp_path) -> N
     issued = engine.create_credential(
         name="Old visitor",
         credential_type="single_use",
-        permitted_access_points=["carport_gate"],
     )
-    engine.redeem(issued.credential.token_hash, "carport_gate")
+    engine.redeem(issued.credential.token_hash)
     assert len(engine.list_audit_events()) == 1
 
     monkeypatch.setenv("SCHIMUDTACCESS_DATABASE_PATH", str(database_path))

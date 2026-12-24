@@ -5,7 +5,6 @@ from pathlib import Path
 
 import httpx
 
-from schimudtaccess.action_config import ActionPlan, AutomationAction
 from schimudtaccess.action_dispatch import (
     ActionDispatcher,
     ActionResult,
@@ -14,6 +13,7 @@ from schimudtaccess.action_dispatch import (
     HttpAutomationClient,
     TriggerOutcome,
 )
+from schimudtaccess.actions import ActionPlan, AutomationAction
 from schimudtaccess.config import Settings
 from schimudtaccess.db import Database
 
@@ -22,6 +22,7 @@ T0 = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
 
 def make_plan(*automations: str, cooldown: float = 30.0) -> ActionPlan:
     return ActionPlan(
+        id="set-1",
         name="test",
         cooldown_seconds=cooldown,
         actions=tuple(

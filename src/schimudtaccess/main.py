@@ -10,13 +10,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from schimudtaccess.access import AccessController
-from schimudtaccess.action_config import ActionRegistry
 from schimudtaccess.action_dispatch import (
     ActionDispatcher,
     CooldownStore,
     DispatchLedger,
     HttpAutomationClient,
 )
+from schimudtaccess.actions import ActionSetStore
 from schimudtaccess.auth import AuthService
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import CredentialEngine, CredentialStoreError
@@ -39,7 +39,7 @@ def _build_services(
 ) -> tuple[
     CredentialEngine,
     RuntimeState,
-    ActionRegistry,
+    ActionSetStore,
     Publisher,
     AccessController,
     ScannerSupervisor,
@@ -69,7 +69,7 @@ def _build_services(
         except CredentialStoreError:
             logger.warning("could not load initial audit counters")
 
-    action_registry = ActionRegistry(settings.actions_config_path)
+    action_store = ActionSetStore(credential_engine.database)
     cooldowns = CooldownStore(credential_engine.database)
     dispatcher = ActionDispatcher(
         client=HttpAutomationClient(settings),
@@ -102,7 +102,7 @@ def _build_services(
     access_controller = AccessController(
         settings=settings,
         engine=credential_engine,
-        action_registry=action_registry,
+        action_store=action_store,
         dispatcher=dispatcher,
         cooldowns=cooldowns,
         runtime=runtime,
@@ -125,7 +125,7 @@ def _build_services(
     return (
         credential_engine,
         runtime,
-        action_registry,
+        action_store,
         publisher,
         access_controller,
         scanner_supervisor,
@@ -143,7 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         (
             credential_engine,
             runtime,
-            action_registry,
+            action_store,
             publisher,
             access_controller,
             scanner_supervisor,
@@ -153,7 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.settings = current_settings
         application.state.credential_engine = credential_engine
         application.state.runtime = runtime
-        application.state.action_registry = action_registry
+        application.state.action_store = action_store
         application.state.publisher = publisher
         application.state.access_controller = access_controller
         application.state.auth = auth

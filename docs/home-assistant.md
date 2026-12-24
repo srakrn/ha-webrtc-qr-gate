@@ -6,8 +6,8 @@ default and unapproved.
 
 ## Action dispatch adapter
 
-Actions are declared in the trusted TOML file described in
-[actions.md](actions.md). The current action kind triggers one existing Home
+Action sets are configured under **Actions** in the admin web interface, as
+described in [actions.md](actions.md). The current action kind triggers one existing Home
 Assistant automation through
 `POST /api/services/automation/trigger` with `{"entity_id": "automation.<name>"}`.
 The bearer token comes from `SCHIMUDTACCESS_HA_TOKEN` (`SecretStr`). Configure
@@ -66,7 +66,6 @@ retained) on `<prefix>/event/access`. Example fields:
   "timestamp": "2026-12-23T09:00:00.000000+00:00",
   "credential_id": "…",
   "credential_name": "Visitor",
-  "access_point": "carport_gate",
   "authorised": true,
   "denial_reason": null,
   "action_set": "carport_entry",

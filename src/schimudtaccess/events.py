@@ -29,7 +29,6 @@ class AccessEvent:
     timestamp: datetime
     credential_id: str | None
     credential_name: str | None
-    access_point: str
     authorised: bool
     denial_reason: str | None
     action_set: str | None = None
@@ -42,7 +41,6 @@ class AccessEvent:
             "timestamp": format_timestamp(self.timestamp),
             "credential_id": self.credential_id,
             "credential_name": self.credential_name,
-            "access_point": self.access_point,
             "authorised": self.authorised,
             "denial_reason": self.denial_reason,
             "action_set": self.action_set,

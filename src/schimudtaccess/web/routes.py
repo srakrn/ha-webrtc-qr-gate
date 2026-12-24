@@ -20,7 +20,13 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from schimudtaccess.action_config import ActionRegistry
+from schimudtaccess.actions import (
+    FAILURE_REASONS,
+    ActionSetInUseError,
+    ActionSetStore,
+    ActionStoreError,
+    ActionValidationError,
+)
 from schimudtaccess.auth import (
     AuthenticationError,
     AuthNotConfiguredError,
@@ -35,6 +41,7 @@ from schimudtaccess.credentials import (
     CredentialStoreError,
     CredentialType,
     CredentialValidationError,
+    DenialReason,
 )
 from schimudtaccess.db import Database, DatabaseError
 from schimudtaccess.local_auth import LOGIN_WINDOW_SECONDS, LoginRateLimited
@@ -43,7 +50,6 @@ from schimudtaccess.runtime import RuntimeState, system_resources
 from schimudtaccess.scanner.calibration import load_lens_correction, save_lens_correction
 from schimudtaccess.supervisor import ScannerSupervisor
 from schimudtaccess.web.forms import (
-    parse_access_points,
     parse_local_datetime,
     parse_recurring_windows,
 )
@@ -67,13 +73,10 @@ _DENIAL_REASON_LABELS = {
     "not_yet_valid": "Not yet valid",
     "expired": "Expired",
     "usage_limit_reached": "Usage limit reached",
-    "access_point_not_permitted": "Access point not permitted",
     "outside_schedule": "Outside schedule",
     "engine_unavailable": "Credential storage unavailable",
     "action_set_unavailable": "Action set unavailable",
-    "gate_not_closed": "Gate not closed",
-    "gate_state_unknown": "Gate state unknown",
-    "gate_state_unavailable": "Gate state unavailable",
+    "legacy_policy": "Legacy policy denial",
 }
 _ACTION_RESULT_LABELS = {
     "pending": "Pending",
@@ -133,6 +136,11 @@ _NOTICE_MESSAGES = {
     "lens_saved": "Lens correction saved for the next scanner start.",
     "lens_reset": "Environment lens settings restored for the next scanner start.",
     "revoked": "Credential revoked.",
+    "action_saved": "Action set saved.",
+    "action_deleted": "Action set deleted.",
+    "action_assigned": "Credential action set updated.",
+    "failure_saved": "Failure action saved.",
+    "failure_cleared": "Failure action cleared.",
 }
 
 _LOGIN_ERROR_MESSAGES = {
@@ -161,8 +169,29 @@ def _engine(request: Request) -> Any:
     return request.app.state.credential_engine
 
 
-def _action_registry(request: Request) -> ActionRegistry:
-    return cast(ActionRegistry, request.app.state.action_registry)
+def _actions(request: Request) -> ActionSetStore:
+    return cast(ActionSetStore, request.app.state.action_store)
+
+
+def _enabled_action_sets(request: Request) -> list[Any]:
+    try:
+        return _actions(request).list_sets(include_disabled=False)
+    except ActionStoreError:
+        return []
+
+
+def _all_action_set_names(request: Request) -> dict[str, str]:
+    try:
+        return {item.id: item.name for item in _actions(request).list_sets()}
+    except ActionStoreError:
+        return {}
+
+
+def _action_set_count(request: Request) -> int:
+    try:
+        return len(_actions(request).list_sets())
+    except ActionStoreError:
+        return 0
 
 
 def _require_admin(request: Request) -> SessionUser:
@@ -475,8 +504,7 @@ def dashboard(request: Request, user: AdminUser) -> HTMLResponse:
             active_credential_count=active_credential_count,
             resources=system_resources(),
             dry_run=settings.dry_run,
-            action_load_error=_action_registry(request).load_error,
-            action_set_count=len(_action_registry(request).configuration.action_sets),
+            action_set_count=_action_set_count(request),
             error=error_message,
         ),
     )
@@ -556,6 +584,234 @@ async def update_scanner_lens(request: Request, user: AdminUser) -> Response:
     return _redirect(f"/admin/scanner/lens?notice={notice}")
 
 
+def _action_form_values(form: Any) -> dict[str, Any]:
+    enabled = form.get("enabled")
+    return {
+        "name": _text(form, "name"),
+        "cooldown_seconds": _text(form, "cooldown_seconds"),
+        "automations": _text(form, "automations"),
+        "enabled": enabled in {"on", "1", "true", "yes"},
+    }
+
+
+def _parse_action_form(values: dict[str, Any]) -> tuple[float, list[str]]:
+    try:
+        cooldown = float(values["cooldown_seconds"])
+    except (TypeError, ValueError) as exc:
+        raise ActionValidationError("cooldown must be a number") from exc
+    automations = [line.strip() for line in values["automations"].splitlines() if line.strip()]
+    return cooldown, automations
+
+
+def _action_context(
+    request: Request,
+    user: SessionUser,
+    *,
+    values: dict[str, Any] | None = None,
+    action_set: Any | None = None,
+    references: Any | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    if values is None:
+        if action_set is not None:
+            values = {
+                "name": action_set.name,
+                "cooldown_seconds": f"{action_set.cooldown_seconds:g}",
+                "automations": "\n".join(action_set.automations),
+                "enabled": action_set.enabled,
+            }
+        else:
+            values = {
+                "name": "",
+                "cooldown_seconds": "30",
+                "automations": "",
+                "enabled": True,
+            }
+    return _base_context(
+        request,
+        user,
+        values=values,
+        action_set=action_set,
+        references=references,
+        error=error,
+    )
+
+
+@router.get("/admin/actions", response_class=HTMLResponse)
+def actions_list(request: Request, user: AdminUser) -> HTMLResponse:
+    store = _actions(request)
+    error_message: str | None = None
+    try:
+        action_sets = store.list_sets()
+        bindings = store.failure_bindings()
+        references = {item.id: store.references(item.id) for item in action_sets}
+    except ActionStoreError:
+        action_sets = []
+        bindings = {}
+        references = {}
+        error_message = "Action configuration is temporarily unavailable."
+    enabled_sets = [item for item in action_sets if item.enabled]
+    return _render(
+        request,
+        "actions_list.html",
+        _base_context(
+            request,
+            user,
+            action_sets=action_sets,
+            references=references,
+            failure_reasons=list(FAILURE_REASONS),
+            failure_bindings=bindings,
+            enabled_action_sets=enabled_sets,
+            failure_reason_label=lambda value: _label_filter(value, _DENIAL_REASON_LABELS),
+            error=error_message,
+        ),
+    )
+
+
+@router.get("/admin/actions/new", response_class=HTMLResponse)
+def action_new_form(request: Request, user: AdminUser) -> HTMLResponse:
+    return _render(request, "action_form.html", _action_context(request, user))
+
+
+@router.post("/admin/actions/new", response_class=HTMLResponse)
+async def action_create(request: Request, user: AdminUser) -> Response:
+    form = await _form_and_csrf(request, user)
+    values = _action_form_values(form)
+    try:
+        cooldown, automations = _parse_action_form(values)
+        created = _actions(request).create_set(
+            name=values["name"],
+            cooldown_seconds=cooldown,
+            automations=automations,
+            enabled=bool(values["enabled"]),
+        )
+    except ActionValidationError as exc:
+        return _render(
+            request,
+            "action_form.html",
+            _action_context(request, user, values=values, error=str(exc)),
+            status_code=400,
+        )
+    except ActionStoreError:
+        return _render(
+            request,
+            "action_form.html",
+            _action_context(
+                request,
+                user,
+                values=values,
+                error="Action configuration is temporarily unavailable.",
+            ),
+            status_code=503,
+        )
+    return _redirect(f"/admin/actions/{created.id}?notice=action_saved")
+
+
+@router.get("/admin/actions/{action_set_id}", response_class=HTMLResponse)
+def action_detail(request: Request, action_set_id: str, user: AdminUser) -> HTMLResponse:
+    store = _actions(request)
+    try:
+        action_set = store.get_set(action_set_id)
+        if action_set is None:
+            raise HTTPException(status_code=404, detail="Action set not found.")
+        references = store.references(action_set_id)
+    except ActionStoreError:
+        raise HTTPException(
+            status_code=503, detail="Action configuration is temporarily unavailable."
+        ) from None
+    return _render(
+        request,
+        "action_form.html",
+        _action_context(request, user, action_set=action_set, references=references),
+    )
+
+
+@router.post("/admin/actions/{action_set_id}", response_class=HTMLResponse)
+async def action_update(request: Request, action_set_id: str, user: AdminUser) -> Response:
+    form = await _form_and_csrf(request, user)
+    store = _actions(request)
+    try:
+        action_set = store.get_set(action_set_id)
+        if action_set is None:
+            raise HTTPException(status_code=404, detail="Action set not found.")
+        references = store.references(action_set_id)
+    except ActionStoreError:
+        raise HTTPException(
+            status_code=503, detail="Action configuration is temporarily unavailable."
+        ) from None
+    if _text(form, "action") == "delete":
+        try:
+            store.delete_set(action_set_id)
+        except ActionSetInUseError as exc:
+            return _render(
+                request,
+                "action_form.html",
+                _action_context(
+                    request,
+                    user,
+                    action_set=action_set,
+                    references=references,
+                    error=str(exc),
+                ),
+                status_code=400,
+            )
+        except ActionStoreError:
+            raise HTTPException(
+                status_code=503, detail="Action configuration is temporarily unavailable."
+            ) from None
+        return _redirect("/admin/actions?notice=action_deleted")
+    values = _action_form_values(form)
+    try:
+        cooldown, automations = _parse_action_form(values)
+        updated = store.update_set(
+            action_set_id,
+            name=values["name"],
+            cooldown_seconds=cooldown,
+            automations=automations,
+            enabled=bool(values["enabled"]),
+        )
+    except ActionValidationError as exc:
+        return _render(
+            request,
+            "action_form.html",
+            _action_context(
+                request,
+                user,
+                values=values,
+                action_set=action_set,
+                references=references,
+                error=str(exc),
+            ),
+            status_code=400,
+        )
+    except ActionStoreError:
+        raise HTTPException(
+            status_code=503, detail="Action configuration is temporarily unavailable."
+        ) from None
+    return _redirect(f"/admin/actions/{updated.id}?notice=action_saved")
+
+
+@router.post("/admin/actions/failures/{reason}")
+async def action_failure_update(request: Request, reason: str, user: AdminUser) -> Response:
+    form = await _form_and_csrf(request, user)
+    try:
+        denial_reason = DenialReason(reason)
+        action_set_id = _text(form, "action_set_id").strip()
+        if action_set_id:
+            _actions(request).set_failure_binding(denial_reason, action_set_id)
+            notice = "failure_saved"
+        else:
+            _actions(request).clear_failure_binding(denial_reason)
+            notice = "failure_cleared"
+    except (ValueError, ActionValidationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except ActionStoreError:
+        raise HTTPException(
+            status_code=503, detail="Action configuration is temporarily unavailable."
+        ) from None
+    return _redirect(f"/admin/actions?notice={notice}")
+
+
 @router.get("/admin/credentials", response_class=HTMLResponse)
 def credentials_list(
     request: Request,
@@ -570,6 +826,7 @@ def credentials_list(
     except CredentialStoreError:
         credentials = []
         error_message = "Credential storage is currently unavailable."
+    action_set_names = _all_action_set_names(request)
     return _render(
         request,
         "credentials_list.html",
@@ -577,6 +834,7 @@ def credentials_list(
             request,
             user,
             credentials=credentials,
+            action_set_names=action_set_names,
             include_revoked=include,
             error=error_message,
         ),
@@ -590,14 +848,11 @@ def _new_credential_context(
     form: dict[str, str] | None = None,
     error: str | None = None,
 ) -> dict[str, Any]:
-    settings: Settings = request.app.state.settings
-    action_registry = _action_registry(request)
-    action_sets = sorted(action_registry.configuration.action_sets)
+    action_sets = _enabled_action_sets(request)
     values = {
         "name": "",
         "credential_type": CredentialType.PERMANENT.value,
-        "permitted_access_points": settings.access_point,
-        "action_set": next(iter(action_sets), ""),
+        "action_set_id": action_sets[0].id if action_sets else "",
         "valid_from": "",
         "valid_until": "",
         "max_uses": "",
@@ -612,7 +867,6 @@ def _new_credential_context(
         form=values,
         credential_types=list(CredentialType),
         action_sets=action_sets,
-        action_load_error=action_registry.load_error,
         error=error,
     )
 
@@ -631,8 +885,7 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
         for key in (
             "name",
             "credential_type",
-            "permitted_access_points",
-            "action_set",
+            "action_set_id",
             "valid_from",
             "valid_until",
             "max_uses",
@@ -641,8 +894,8 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
         )
     }
     engine = _engine(request)
-    available_action_sets = _action_registry(request).configuration.action_sets
-    if values["action_set"] not in available_action_sets:
+    available = {item.id: item for item in _enabled_action_sets(request)}
+    if values["action_set_id"] not in available:
         return _render(
             request,
             "credential_new.html",
@@ -650,7 +903,7 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
                 request,
                 user,
                 form=values,
-                error="Choose an action set from the active action configuration.",
+                error="Choose an enabled action set.",
             ),
             status_code=400,
         )
@@ -660,13 +913,12 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
         issued = engine.create_credential(
             name=values["name"],
             credential_type=values["credential_type"],
-            permitted_access_points=parse_access_points(values["permitted_access_points"]),
             valid_from=parse_local_datetime(values["valid_from"], settings.timezone),
             valid_until=parse_local_datetime(values["valid_until"], settings.timezone),
             max_uses=max_uses,
             recurring_windows=parse_recurring_windows(values["recurring_windows"]),
             notes=values["notes"],
-            action_set=values["action_set"],
+            action_set_id=values["action_set_id"],
         )
     except (CredentialValidationError, ValueError) as exc:
         return _render(
@@ -703,6 +955,7 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
             request,
             user,
             credential=issued.credential,
+            action_set_name=available[values["action_set_id"]].name,
             payload=issued.payload,
             qr_data_uri=qr_uri,
             qr_svg_data_uri=qr_svg_uri,
@@ -730,7 +983,14 @@ def credential_detail(
     return _render(
         request,
         "credential_detail.html",
-        _base_context(request, user, credential=credential, events=events),
+        _base_context(
+            request,
+            user,
+            credential=credential,
+            events=events,
+            action_sets=_enabled_action_sets(request),
+            action_set_names=_all_action_set_names(request),
+        ),
     )
 
 
@@ -751,6 +1011,25 @@ async def credential_revoke(
             status_code=503, detail="Credential storage is currently unavailable."
         ) from None
     return _redirect(f"/admin/credentials/{credential_id}?notice=revoked")
+
+
+@router.post("/admin/credentials/{credential_id}/action-set")
+async def credential_assign_action_set(
+    request: Request, credential_id: str, user: AdminUser
+) -> RedirectResponse:
+    form = await _form_and_csrf(request, user)
+    action_set_id = _text(form, "action_set_id").strip()
+    try:
+        _engine(request).assign_action_set(credential_id, action_set_id)
+    except CredentialNotFoundError:
+        raise HTTPException(status_code=404, detail="Credential not found.") from None
+    except CredentialValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    return _redirect(f"/admin/credentials/{credential_id}?notice=action_assigned")
 
 
 @router.get("/admin/audit", response_class=HTMLResponse)

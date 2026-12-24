@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, time
 from enum import StrEnum
@@ -11,8 +9,6 @@ from typing import Any
 
 from schimudtaccess.credentials.tokens import build_payload
 
-_ACCESS_POINT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_ACTION_SET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _TIME_FORMAT = "%H:%M"
 
 
@@ -42,20 +38,10 @@ class DenialReason(StrEnum):
     NOT_YET_VALID = "not_yet_valid"
     EXPIRED = "expired"
     USAGE_LIMIT_REACHED = "usage_limit_reached"
-    ACCESS_POINT_NOT_PERMITTED = "access_point_not_permitted"
     OUTSIDE_SCHEDULE = "outside_schedule"
     ENGINE_UNAVAILABLE = "engine_unavailable"
     ACTION_SET_UNAVAILABLE = "action_set_unavailable"
-    GATE_NOT_CLOSED = "gate_not_closed"
-    GATE_STATE_UNKNOWN = "gate_state_unknown"
-    GATE_STATE_UNAVAILABLE = "gate_state_unavailable"
-
-
-class GateCommandResult(StrEnum):
-    CANCELLED = "cancelled"
-    SUBMITTED = "submitted"
-    FAILED = "failed"
-    AMBIGUOUS = "ambiguous"
+    LEGACY_POLICY = "legacy_policy"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,8 +134,7 @@ class Credential:
     valid_until: datetime | None
     max_uses: int | None
     use_count: int
-    permitted_access_points: tuple[str, ...]
-    action_set: str | None
+    action_set_id: str | None
     recurring_windows: tuple[RecurringWindow, ...]
     notes: str
     created_at: datetime
@@ -211,11 +196,8 @@ class AuditEvent:
     timestamp: datetime
     credential_id: str | None
     credential_fingerprint: str
-    access_point: str
     authorised: bool
     denial_reason: DenialReason | None
-    gate_command_result: str | None
-    gate_confirmed_at: datetime | None
     action_set: str | None = None
     action_result: str | None = None
 
@@ -226,43 +208,3 @@ class AuditSummary:
     total_denied: int
     last_authorised_at: datetime | None
     last_denied_at: datetime | None
-
-
-def normalize_access_point(value: str) -> str:
-    if not isinstance(value, str):
-        raise CredentialValidationError("access point must be a string")
-    cleaned = value.strip()
-    if _ACCESS_POINT_RE.fullmatch(cleaned) is None:
-        raise CredentialValidationError(
-            "access point must be 1-64 chars of letters, digits, '.', '_' or '-'"
-        )
-    return cleaned
-
-
-def normalize_action_set(value: str | None) -> str | None:
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if _ACTION_SET_RE.fullmatch(cleaned) is None:
-        raise CredentialValidationError(
-            "action set must be 1-64 chars of letters, digits, '.', '_' or '-'"
-        )
-    return cleaned
-
-
-def normalize_access_points(values: Iterable[str]) -> tuple[str, ...]:
-    if isinstance(values, str | bytes):
-        raise CredentialValidationError(
-            "permitted access points must be a collection, not a string"
-        )
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        point = normalize_access_point(value)
-        if point in seen:
-            raise CredentialValidationError(f"duplicate access point: {point!r}")
-        seen.add(point)
-        normalized.append(point)
-    if not normalized:
-        raise CredentialValidationError("at least one permitted access point is required")
-    return tuple(normalized)

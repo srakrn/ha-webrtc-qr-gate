@@ -104,7 +104,7 @@ def test_phase2_defaults() -> None:
     settings = make_settings()
 
     assert settings.timezone == "Asia/Bangkok"
-    assert settings.access_point == "carport_gate"
+    assert not hasattr(settings, "access_point")
     assert settings.audit_retention_days == 90
 
 
@@ -113,9 +113,6 @@ def test_phase2_defaults() -> None:
     [
         {"timezone": "Mars/Olympus"},
         {"timezone": ""},
-        {"access_point": ""},
-        {"access_point": "bad point"},
-        {"access_point": "a" * 65},
         {"audit_retention_days": 0},
         {"audit_retention_days": 3651},
     ],
@@ -128,7 +125,7 @@ def test_invalid_credential_engine_settings_are_rejected(values: dict[str, objec
 def test_phase3_and_4_defaults() -> None:
     settings = make_settings()
 
-    assert settings.actions_config_path is None
+    assert not hasattr(settings, "actions_config_path")
     assert settings.dispatch_in_flight_seconds == 30.0
     assert settings.mqtt_discovery_prefix == "homeassistant"
     assert settings.mqtt_topic_prefix == "schimudtaccess"

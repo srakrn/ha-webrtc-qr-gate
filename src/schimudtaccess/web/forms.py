@@ -45,14 +45,6 @@ def parse_local_datetime(value: str, timezone_name: str) -> datetime | None:
     return ensure_utc(parsed)
 
 
-def parse_access_points(value: str) -> list[str]:
-    parts = [part.strip() for part in re.split(r"[,\n]+", value)]
-    points = [part for part in parts if part]
-    if not points:
-        return []
-    return points
-
-
 def _parse_day(token: str) -> int:
     lowered = token.strip().lower()
     if lowered in _DAY_NAMES:

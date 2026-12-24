@@ -23,4 +23,5 @@ This directory contains the project's Architecture Decision Records (ADRs) in th
 | [0010](0010-compact-v2-qr-payload.md) | Compact v2 QR payload and lower-density QR rendering | Accepted |
 | [0011](0011-admin-lens-calibration.md) | Admin lens calibration and local still preview | Accepted |
 | [0012](0012-local-admin-authentication.md) | Local admin authentication and optional TOTP | Accepted |
-| [0013](0013-configurable-scan-actions.md) | Configurable scan actions and persistent cooldowns | Accepted |
+| [0013](0013-configurable-scan-actions.md) | Configurable scan actions and persistent cooldowns | Superseded in part by 0014 |
+| [0014](0014-database-web-actions-without-access-points.md) | Web-managed action sets without access points | Accepted |

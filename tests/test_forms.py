@@ -17,7 +17,6 @@ from schimudtaccess.passes import (
     qr_svg_text,
 )
 from schimudtaccess.web.forms import (
-    parse_access_points,
     parse_local_datetime,
     parse_recurring_windows,
 )
@@ -32,12 +31,6 @@ def test_parse_local_datetime_uses_configured_timezone() -> None:
     )
     with pytest.raises(ValueError):
         parse_local_datetime("not-a-date", "Asia/Bangkok")
-
-
-def test_parse_access_points() -> None:
-    assert parse_access_points("carport_gate") == ["carport_gate"]
-    assert parse_access_points("carport_gate, side_gate\n") == ["carport_gate", "side_gate"]
-    assert parse_access_points(" , ") == []
 
 
 def test_parse_recurring_windows() -> None:

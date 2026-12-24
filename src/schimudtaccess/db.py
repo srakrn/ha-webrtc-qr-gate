@@ -293,6 +293,150 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        6,
+        "database_actions_without_access_points",
+        (
+            """
+            CREATE TABLE action_sets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE CHECK (length(name) > 0),
+                cooldown_seconds REAL NOT NULL CHECK (
+                    cooldown_seconds > 0 AND cooldown_seconds <= 86400
+                ),
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE action_set_steps (
+                action_set_id TEXT NOT NULL REFERENCES action_sets(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL CHECK (position >= 1),
+                automation_entity_id TEXT NOT NULL CHECK (length(automation_entity_id) > 0),
+                PRIMARY KEY (action_set_id, position)
+            )
+            """,
+            """
+            CREATE TABLE failure_bindings (
+                reason TEXT PRIMARY KEY CHECK (
+                    reason IN (
+                        'unknown_credential',
+                        'revoked',
+                        'not_yet_valid',
+                        'expired',
+                        'usage_limit_reached',
+                        'outside_schedule',
+                        'action_set_unavailable'
+                    )
+                ),
+                action_set_id TEXT NOT NULL REFERENCES action_sets(id) ON DELETE RESTRICT
+            )
+            """,
+            """
+            CREATE TABLE action_dispatches_backup AS
+            SELECT * FROM action_dispatches
+            """,
+            """
+            CREATE TABLE action_attempts_backup AS
+            SELECT * FROM action_attempts
+            """,
+            "DROP TABLE action_attempts",
+            "DROP TABLE action_dispatches",
+            """
+            CREATE TABLE audit_events_v4 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                credential_id TEXT REFERENCES credentials(id) ON DELETE RESTRICT,
+                credential_fingerprint TEXT NOT NULL CHECK (length(credential_fingerprint) = 12),
+                authorization_result TEXT NOT NULL CHECK (
+                    authorization_result IN ('authorised', 'denied')
+                ),
+                denial_reason TEXT CHECK (
+                    denial_reason IS NULL OR denial_reason IN (
+                        'unknown_credential',
+                        'revoked',
+                        'not_yet_valid',
+                        'expired',
+                        'usage_limit_reached',
+                        'outside_schedule',
+                        'engine_unavailable',
+                        'action_set_unavailable',
+                        'legacy_policy'
+                    )
+                ),
+                CHECK (
+                    (authorization_result = 'authorised' AND denial_reason IS NULL)
+                    OR (authorization_result = 'denied' AND denial_reason IS NOT NULL)
+                )
+            )
+            """,
+            """
+            INSERT INTO audit_events_v4 (
+                id, timestamp, credential_id, credential_fingerprint,
+                authorization_result, denial_reason
+            )
+            SELECT
+                id, timestamp, credential_id, credential_fingerprint,
+                authorization_result,
+                CASE denial_reason
+                    WHEN 'access_point_not_permitted' THEN 'legacy_policy'
+                    WHEN 'gate_not_closed' THEN 'legacy_policy'
+                    WHEN 'gate_state_unknown' THEN 'legacy_policy'
+                    WHEN 'gate_state_unavailable' THEN 'legacy_policy'
+                    ELSE denial_reason
+                END
+            FROM audit_events
+            """,
+            "DROP TABLE audit_events",
+            "ALTER TABLE audit_events_v4 RENAME TO audit_events",
+            """
+            CREATE INDEX idx_audit_events_timestamp ON audit_events(timestamp DESC)
+            """,
+            """
+            CREATE INDEX idx_audit_events_credential_id ON audit_events(credential_id)
+            """,
+            "ALTER TABLE credentials DROP COLUMN permitted_access_points",
+            "ALTER TABLE credentials DROP COLUMN action_set",
+            """
+            ALTER TABLE credentials
+            ADD COLUMN action_set_id TEXT REFERENCES action_sets(id) ON DELETE RESTRICT
+            """,
+            """
+            CREATE TABLE action_dispatches (
+                id TEXT PRIMARY KEY,
+                audit_event_id INTEGER REFERENCES audit_events(id) ON DELETE SET NULL,
+                credential_fingerprint TEXT NOT NULL CHECK (length(credential_fingerprint) = 12),
+                action_set TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX idx_action_dispatches_audit
+            ON action_dispatches(audit_event_id)
+            """,
+            """
+            CREATE TABLE action_attempts (
+                dispatch_id TEXT NOT NULL REFERENCES action_dispatches(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL CHECK (position >= 1),
+                action_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                target TEXT NOT NULL,
+                result TEXT NOT NULL CHECK (
+                    result IN ('pending', 'accepted', 'rejected', 'ambiguous', 'skipped')
+                ),
+                detail TEXT NOT NULL DEFAULT '',
+                completed_at TEXT,
+                PRIMARY KEY (dispatch_id, position)
+            )
+            """,
+            "INSERT INTO action_dispatches SELECT * FROM action_dispatches_backup",
+            "INSERT INTO action_attempts SELECT * FROM action_attempts_backup",
+            "DROP TABLE action_attempts_backup",
+            "DROP TABLE action_dispatches_backup",
+        ),
+    ),
 )
 
 
@@ -404,8 +548,6 @@ class Database:
         try:
             with self.transaction(immediate=True) as conn:
                 conn.execute("UPDATE credentials SET use_count = use_count WHERE 0")
-                conn.execute(
-                    "UPDATE audit_events SET gate_command_result = gate_command_result WHERE 0"
-                )
+                conn.execute("UPDATE audit_events SET timestamp = timestamp WHERE 0")
         except sqlite3.Error as exc:
             raise DatabaseUnavailableError("credential storage is not writable") from exc

@@ -8,13 +8,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from schimudtaccess.action_config import ActionPlan, ActionRegistry
 from schimudtaccess.action_dispatch import (
     ActionDispatcher,
     ActionResult,
     CooldownStore,
     DispatchReport,
 )
+from schimudtaccess.actions import ActionPlan, ActionSetStore, ActionStoreError
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import (
     AuditEvent,
@@ -58,7 +58,7 @@ class AccessController:
         *,
         settings: Settings,
         engine: CredentialEngine,
-        action_registry: ActionRegistry,
+        action_store: ActionSetStore,
         dispatcher: ActionDispatcher,
         cooldowns: CooldownStore,
         runtime: RuntimeState,
@@ -67,13 +67,12 @@ class AccessController:
     ) -> None:
         self._settings = settings
         self._engine = engine
-        self._actions = action_registry
+        self._actions = action_store
         self._dispatcher = dispatcher
         self._cooldowns = cooldowns
         self._runtime = runtime
         self._publisher: Publisher = publisher if publisher is not None else NullPublisher()
         self._clock = clock
-        self._access_point = settings.access_point
         self._dry_run = settings.dry_run
         self._in_flight_seconds = settings.dispatch_in_flight_seconds
 
@@ -90,7 +89,7 @@ class AccessController:
             return self._handle_dry_run(candidate, now)
 
         try:
-            decision = self._engine.evaluate(candidate.token_hash, self._access_point, at=now)
+            decision = self._engine.evaluate(candidate.token_hash, at=now)
         except Exception as exc:
             logger.error(
                 "credential evaluation failed; failing closed fingerprint=%s error=%s",
@@ -102,7 +101,6 @@ class AccessController:
             self._publish_simple_event(now, None, None, False, reason, None)
             return AccessOutcome(False, reason, None)
 
-        configuration = self._actions.configuration
         if decision.reason is DenialReason.ENGINE_UNAVAILABLE:
             self._runtime.set_service_healthy(False)
             self._publish_simple_event(now, None, None, False, decision.reason, None)
@@ -114,7 +112,7 @@ class AccessController:
                 candidate,
                 reason,
                 credential=decision.credential,
-                failure_plan=configuration.failure_plan(reason),
+                failure_plan=self._failure_plan(reason),
                 now=now,
                 stop=stopped,
             )
@@ -125,23 +123,23 @@ class AccessController:
                 candidate,
                 DenialReason.ACTION_SET_UNAVAILABLE,
                 credential=None,
-                failure_plan=configuration.failure_plan(DenialReason.ACTION_SET_UNAVAILABLE),
+                failure_plan=self._failure_plan(DenialReason.ACTION_SET_UNAVAILABLE),
                 now=now,
                 stop=stopped,
             )
-        plan = configuration.plan_for(credential.action_set)
+        plan = self._actions.resolve_plan(credential.action_set_id)
         if plan is None:
             reason = DenialReason.ACTION_SET_UNAVAILABLE
             logger.warning(
                 "authorised credential has no available action set fingerprint=%s action_set=%s",
                 fingerprint,
-                credential.action_set,
+                credential.action_set_id,
             )
             return self._deny(
                 candidate,
                 reason,
                 credential=credential,
-                failure_plan=configuration.failure_plan(reason),
+                failure_plan=self._failure_plan(reason),
                 now=now,
                 stop=stopped,
             )
@@ -152,7 +150,6 @@ class AccessController:
         try:
             redemption = self._engine.redeem(
                 candidate.token_hash,
-                self._access_point,
                 at=now,
                 cancelled=(stop_event.is_set if stop_event is not None else None),
             )
@@ -160,7 +157,7 @@ class AccessController:
                 if redemption.decision.reason is None:
                     return AccessOutcome(False, None, None, plan.name)
                 reason = redemption.decision.reason
-                failure_plan = configuration.failure_plan(reason)
+                failure_plan = self._failure_plan(reason)
                 if failure_plan is not None:
                     self._cooldowns.extend(
                         candidate.token_hash,
@@ -248,7 +245,7 @@ class AccessController:
     def _handle_dry_run(self, candidate: CredentialCandidate, now: datetime) -> AccessOutcome:
         fingerprint = candidate.fingerprint
         try:
-            decision = self._engine.evaluate(candidate.token_hash, self._access_point, at=now)
+            decision = self._engine.evaluate(candidate.token_hash, at=now)
         except Exception as exc:
             logger.warning(
                 "dry-run credential evaluation failed fingerprint=%s error=%s",
@@ -331,6 +328,13 @@ class AccessController:
             if claim_id is not None:
                 self._cooldowns.finish(candidate.token_hash, claim_id)
 
+    def _failure_plan(self, reason: DenialReason) -> ActionPlan | None:
+        try:
+            return self._actions.failure_plan(reason)
+        except ActionStoreError:
+            logger.exception("failure action lookup failed; no failure action dispatched")
+            return None
+
     def _claim(self, token_hash: str, now: datetime, plan: ActionPlan) -> str | None:
         # httpx applies its timeout per operation. Keep the claim alive for a
         # conservative worst case so a slow multi-action dispatch cannot be
@@ -385,7 +389,6 @@ class AccessController:
         try:
             event = self._engine.record_denial(
                 token_hash,
-                self._access_point,
                 reason,
                 at=at,
                 credential=credential,
@@ -440,7 +443,6 @@ class AccessController:
             timestamp=timestamp,
             credential_id=credential.id if credential is not None else None,
             credential_name=name,
-            access_point=self._access_point,
             authorised=authorised,
             denial_reason=reason.value if reason is not None else None,
             action_set=report.action_set if report is not None else None,

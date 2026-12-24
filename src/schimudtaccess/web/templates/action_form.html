@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ action_set.name if action_set else "New action set" }} — SchimudtACCESS{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div>
+    <p class="back-link"><a href="/admin/actions">All action sets</a></p>
+    <h1>{{ action_set.name if action_set else "New action set" }}</h1>
+    <p class="page-intro">Home Assistant automations are triggered once each, from top to bottom. A failure or ambiguous result skips the remaining automations.</p>
+  </div>
+</header>
+
+<form class="form-surface" method="post" action="{{ '/admin/actions/' ~ action_set.id if action_set else '/admin/actions/new' }}" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+  <section class="form-section">
+    <h2>Action set</h2>
+    <div class="field">
+      <label for="name">Name</label>
+      <input id="name" name="name" type="text" maxlength="100" required value="{{ values.name }}" placeholder="e.g. Carport entry">
+    </div>
+    <div class="field">
+      <label for="cooldown_seconds">Cooldown in seconds</label>
+      <input id="cooldown_seconds" name="cooldown_seconds" type="number" min="0.001" max="86400" step="any" required value="{{ values.cooldown_seconds }}">
+      <p class="help">The same credential cannot trigger this set again until the cooldown and any in-flight dispatch have finished.</p>
+    </div>
+    <div class="field">
+      <label for="automations">Home Assistant automations</label>
+      <textarea id="automations" name="automations" class="code-input" rows="6" spellcheck="false" required placeholder="automation.announce_visitor&#10;automation.open_carport">{{ values.automations }}</textarea>
+      <p class="help">One entity ID per line, in execution order. Only <code>automation.&lt;name&gt;</code> entities are accepted. Starting an automation only confirms that Home Assistant accepted the trigger; its later behaviour and any physical safety checks remain inside Home Assistant.</p>
+    </div>
+    <div class="field">
+      <label><input type="checkbox" name="enabled" {% if values.enabled %}checked{% endif %}> Enabled</label>
+      <p class="help">Disabled sets cannot be assigned and make scans fail closed without consuming a use.</p>
+    </div>
+  </section>
+
+  <div class="form-actions">
+    <button type="submit" name="action" value="save">Save action set</button>
+    <a class="button secondary" href="/admin/actions">Cancel</a>
+    {% if action_set %}
+    <button type="submit" name="action" value="delete" class="secondary" {% if references.total %}disabled title="Referenced by credentials or failure rules"{% endif %}>Delete</button>
+    {% endif %}
+  </div>
+  {% if action_set and references.total %}
+  <p class="help">This set cannot be deleted while referenced by {{ references.credentials }} credential{{ "" if references.credentials == 1 else "s" }}{% if references.failure_rule %} and a failure rule{% endif %}. Disable it or change those references first.</p>
+  {% endif %}
+</form>
+{% endblock %}

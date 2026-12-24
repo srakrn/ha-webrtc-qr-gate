@@ -12,14 +12,12 @@ from typing import Any
 import pytest
 
 from schimudtaccess.credentials import (
-    AuditEventNotFoundError,
     CredentialEngine,
     CredentialNotFoundError,
     CredentialStoreError,
     CredentialType,
     CredentialValidationError,
     DenialReason,
-    GateCommandResult,
     RecurringWindow,
     token_hash,
 )
@@ -50,7 +48,7 @@ def make_engine(
 ) -> tuple[CredentialEngine, FixedClock]:
     clock = clock or FixedClock()
     database = Database(tmp_path / "state.db")
-    assert database.migrate() == (1, 2, 3, 4, 5)
+    assert database.migrate() == (1, 2, 3, 4, 5, 6)
     kwargs: dict[str, Any] = {"timezone": timezone, "clock": clock}
     if token_factory is not None:
         kwargs["token_factory"] = token_factory
@@ -61,7 +59,6 @@ def create_permanent(engine: CredentialEngine, **overrides: Any) -> Any:
     values: dict[str, Any] = {
         "name": "Alice",
         "credential_type": CredentialType.PERMANENT,
-        "permitted_access_points": ["carport_gate"],
     }
     values.update(overrides)
     return engine.create_credential(**values)
@@ -83,7 +80,7 @@ def test_redemption_checks_expiry_after_waiting_for_write_lock(
             yield conn
 
     monkeypatch.setattr(engine.database, "transaction", delayed_transaction)
-    result = engine.redeem(issued.credential.token_hash, "carport_gate")
+    result = engine.redeem(issued.credential.token_hash)
 
     assert result.decision.reason is DenialReason.EXPIRED
     assert result.decision.credential.use_count == 0
@@ -111,7 +108,7 @@ def test_create_credential_stores_only_hash_and_hides_raw_token(tmp_path: Path) 
     assert credential.valid_until is None
     assert credential.max_uses is None
     assert credential.use_count == 0
-    assert credential.permitted_access_points == ("carport_gate",)
+    assert credential.action_set_id is None
     assert credential.recurring_windows == ()
     assert credential.notes == "delivery"
     assert credential.created_at == T0
@@ -158,10 +155,6 @@ def test_records_are_persisted_and_reloaded(tmp_path: Path) -> None:
         ({"name": "   "}, "name must not be empty"),
         ({"name": "a" * 201}, "at most 200"),
         ({"name": "bad\x00name"}, "control characters"),
-        ({"permitted_access_points": []}, "at least one"),
-        ({"permitted_access_points": ["carport_gate", "carport_gate"]}, "duplicate"),
-        ({"permitted_access_points": ["bad point"]}, "access point"),
-        ({"permitted_access_points": "carport_gate"}, "collection"),
         ({"notes": "x" * 2001}, "at most 2000"),
         ({"notes": "bad\x00notes"}, "NUL"),
         ({"max_uses": 1}, "permanent credentials cannot have max_uses"),
@@ -227,25 +220,21 @@ def test_all_credential_types_create_and_persist(tmp_path: Path) -> None:
     temporary = engine.create_credential(
         name="Temp",
         credential_type="temporary",
-        permitted_access_points=["carport_gate"],
         valid_until=T0 + timedelta(hours=2),
     )
     single = engine.create_credential(
         name="Single",
         credential_type="single_use",
-        permitted_access_points=["carport_gate"],
     )
     limited = engine.create_credential(
         name="Limited",
         credential_type="limited_use",
-        permitted_access_points=["carport_gate"],
         max_uses=3,
         valid_until=T0 + timedelta(days=1),
     )
     recurring = engine.create_credential(
         name="Recurring",
         credential_type="recurring",
-        permitted_access_points=["carport_gate"],
         recurring_windows=[window],
         max_uses=5,
     )
@@ -279,18 +268,14 @@ def test_evaluate_allows_valid_credential_and_denies_without_mutation(tmp_path: 
     issued = create_permanent(engine)
     fingerprint = issued.credential.token_hash
 
-    decision = engine.evaluate(fingerprint, "carport_gate")
+    decision = engine.evaluate(fingerprint)
     assert decision.authorised is True
     assert decision.reason is None
     assert decision.fingerprint == fingerprint[:12]
     assert decision.credential is not None
     assert decision.credential.use_count == 0
 
-    denied = engine.evaluate(fingerprint, "other_gate")
-    assert denied.authorised is False
-    assert denied.reason is DenialReason.ACCESS_POINT_NOT_PERMITTED
-
-    unknown = engine.evaluate("0" * 64, "carport_gate")
+    unknown = engine.evaluate("0" * 64)
     assert unknown.authorised is False
     assert unknown.reason is DenialReason.UNKNOWN_CREDENTIAL
     assert unknown.credential is None
@@ -305,26 +290,23 @@ def test_expiry_not_yet_valid_and_revocation(tmp_path: Path) -> None:
     issued = engine.create_credential(
         name="Future",
         credential_type=CredentialType.TEMPORARY,
-        permitted_access_points=["carport_gate"],
         valid_from=T0 + timedelta(hours=1),
         valid_until=T0 + timedelta(hours=2),
     )
     token = issued.credential.token_hash
 
-    assert engine.evaluate(token, "carport_gate", at=T0).reason is DenialReason.NOT_YET_VALID
-    assert engine.evaluate(token, "carport_gate", at=T0 + timedelta(hours=1)).authorised
-    assert engine.evaluate(token, "carport_gate", at=T0 + timedelta(hours=2)).reason is (
-        DenialReason.EXPIRED
-    )
+    assert engine.evaluate(token, at=T0).reason is DenialReason.NOT_YET_VALID
+    assert engine.evaluate(token, at=T0 + timedelta(hours=1)).authorised
+    assert engine.evaluate(token, at=T0 + timedelta(hours=2)).reason is (DenialReason.EXPIRED)
 
     clock.value = T0 + timedelta(minutes=30)
     revoked = engine.revoke_credential(issued.credential.id)
     assert revoked.revoked_at == T0 + timedelta(minutes=30)
     again = engine.revoke_credential(issued.credential.id, at=T0 + timedelta(hours=3))
     assert again.revoked_at == revoked.revoked_at
-    assert engine.evaluate(
-        token, "carport_gate", at=T0 + timedelta(hours=1, minutes=30)
-    ).reason is (DenialReason.REVOKED)
+    assert engine.evaluate(token, at=T0 + timedelta(hours=1, minutes=30)).reason is (
+        DenialReason.REVOKED
+    )
     with pytest.raises(CredentialNotFoundError):
         engine.revoke_credential("missing")
 
@@ -334,12 +316,11 @@ def test_limited_use_and_single_use_redemption_limits(tmp_path: Path) -> None:
     limited = engine.create_credential(
         name="Limited",
         credential_type=CredentialType.LIMITED_USE,
-        permitted_access_points=["carport_gate"],
         max_uses=2,
     )
     token = limited.credential.token_hash
 
-    first = engine.redeem(token, "carport_gate")
+    first = engine.redeem(token)
     assert first.decision.authorised is True
     assert first.remaining_uses == 1
     assert first.audit_event_id is not None
@@ -348,28 +329,27 @@ def test_limited_use_and_single_use_redemption_limits(tmp_path: Path) -> None:
     assert first.decision.credential.last_accessed_at == T0
 
     clock.advance(minutes=5)
-    second = engine.redeem(token, "carport_gate")
+    second = engine.redeem(token)
     assert second.decision.authorised is True
     assert second.remaining_uses == 0
     assert second.decision.credential is not None
     assert second.decision.credential.use_count == 2
 
-    third = engine.redeem(token, "carport_gate")
+    third = engine.redeem(token)
     assert third.decision.authorised is False
     assert third.decision.reason is DenialReason.USAGE_LIMIT_REACHED
     assert third.remaining_uses == 0
-    assert engine.evaluate(token, "carport_gate").reason is DenialReason.USAGE_LIMIT_REACHED
+    assert engine.evaluate(token).reason is DenialReason.USAGE_LIMIT_REACHED
 
     single = engine.create_credential(
         name="Single",
         credential_type=CredentialType.SINGLE_USE,
-        permitted_access_points=["carport_gate"],
     )
     single_token = single.credential.token_hash
-    allowed = engine.redeem(single_token, "carport_gate")
+    allowed = engine.redeem(single_token)
     assert allowed.decision.authorised is True
     assert allowed.remaining_uses == 0
-    denied = engine.redeem(single_token, "carport_gate")
+    denied = engine.redeem(single_token)
     assert denied.decision.authorised is False
     assert denied.decision.reason is DenialReason.USAGE_LIMIT_REACHED
 
@@ -391,57 +371,45 @@ def test_recurring_schedule_uses_configured_timezone_and_overnight_windows(
     recurrence = engine.create_credential(
         name="Weekday",
         credential_type=CredentialType.RECURRING,
-        permitted_access_points=["carport_gate"],
         valid_from=datetime(2026, 12, 1, tzinfo=UTC),
         recurring_windows=[daytime],
     )
     token = recurrence.credential.token_hash
 
     # Bangkok is UTC+7: Monday 02:00 UTC == Monday 09:00 Bangkok.
-    assert engine.evaluate(
-        token, "carport_gate", at=datetime(2026, 12, 21, 2, 0, tzinfo=UTC)
-    ).authorised
-    assert engine.evaluate(
-        token, "carport_gate", at=datetime(2026, 12, 21, 9, 59, tzinfo=UTC)
-    ).authorised
-    assert engine.evaluate(
-        token, "carport_gate", at=datetime(2026, 12, 21, 1, 59, tzinfo=UTC)
-    ).reason is (DenialReason.OUTSIDE_SCHEDULE)
-    assert engine.evaluate(
-        token, "carport_gate", at=datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
-    ).reason is (DenialReason.OUTSIDE_SCHEDULE)
-    assert engine.evaluate(
-        token, "carport_gate", at=datetime(2026, 12, 20, 3, 0, tzinfo=UTC)
-    ).reason is (DenialReason.OUTSIDE_SCHEDULE)
+    assert engine.evaluate(token, at=datetime(2026, 12, 21, 2, 0, tzinfo=UTC)).authorised
+    assert engine.evaluate(token, at=datetime(2026, 12, 21, 9, 59, tzinfo=UTC)).authorised
+    assert engine.evaluate(token, at=datetime(2026, 12, 21, 1, 59, tzinfo=UTC)).reason is (
+        DenialReason.OUTSIDE_SCHEDULE
+    )
+    assert engine.evaluate(token, at=datetime(2026, 12, 21, 10, 0, tzinfo=UTC)).reason is (
+        DenialReason.OUTSIDE_SCHEDULE
+    )
+    assert engine.evaluate(token, at=datetime(2026, 12, 20, 3, 0, tzinfo=UTC)).reason is (
+        DenialReason.OUTSIDE_SCHEDULE
+    )
 
     overnight = RecurringWindow(days=frozenset({4}), start=time(22, 0), end=time(6, 0))  # Friday
     night = engine.create_credential(
         name="Friday night",
         credential_type=CredentialType.RECURRING,
-        permitted_access_points=["carport_gate"],
         valid_from=datetime(2026, 12, 1, tzinfo=UTC),
         recurring_windows=[overnight],
     )
     night_token = night.credential.token_hash
     # Friday 22:00-06:00 Bangkok: Fri 15:00 UTC through Sat 23:00 UTC.
-    assert engine.evaluate(
-        night_token, "carport_gate", at=datetime(2026, 12, 25, 15, 0, tzinfo=UTC)
-    ).authorised
-    assert engine.evaluate(
-        night_token, "carport_gate", at=datetime(2026, 12, 25, 16, 0, tzinfo=UTC)
-    ).authorised
-    assert engine.evaluate(
-        night_token, "carport_gate", at=datetime(2026, 12, 25, 19, 0, tzinfo=UTC)
-    ).authorised
-    assert engine.evaluate(
-        night_token, "carport_gate", at=datetime(2026, 12, 25, 14, 59, tzinfo=UTC)
-    ).reason is (DenialReason.OUTSIDE_SCHEDULE)
-    assert engine.evaluate(
-        night_token, "carport_gate", at=datetime(2026, 12, 25, 23, 0, tzinfo=UTC)
-    ).reason is (DenialReason.OUTSIDE_SCHEDULE)
-    assert engine.evaluate(
-        night_token, "carport_gate", at=datetime(2026, 12, 26, 19, 0, tzinfo=UTC)
-    ).reason is (DenialReason.OUTSIDE_SCHEDULE)
+    assert engine.evaluate(night_token, at=datetime(2026, 12, 25, 15, 0, tzinfo=UTC)).authorised
+    assert engine.evaluate(night_token, at=datetime(2026, 12, 25, 16, 0, tzinfo=UTC)).authorised
+    assert engine.evaluate(night_token, at=datetime(2026, 12, 25, 19, 0, tzinfo=UTC)).authorised
+    assert engine.evaluate(night_token, at=datetime(2026, 12, 25, 14, 59, tzinfo=UTC)).reason is (
+        DenialReason.OUTSIDE_SCHEDULE
+    )
+    assert engine.evaluate(night_token, at=datetime(2026, 12, 25, 23, 0, tzinfo=UTC)).reason is (
+        DenialReason.OUTSIDE_SCHEDULE
+    )
+    assert engine.evaluate(night_token, at=datetime(2026, 12, 26, 19, 0, tzinfo=UTC)).reason is (
+        DenialReason.OUTSIDE_SCHEDULE
+    )
 
 
 def test_redeem_audit_log_for_authorised_and_denied_attempts(tmp_path: Path) -> None:
@@ -449,14 +417,14 @@ def test_redeem_audit_log_for_authorised_and_denied_attempts(tmp_path: Path) -> 
     issued = create_permanent(engine)
     token = issued.credential.token_hash
 
-    allowed = engine.redeem(token, "carport_gate")
+    allowed = engine.redeem(token)
     assert allowed.audit_event_id is not None
-    denied = engine.redeem("f" * 64, "carport_gate")
+    denied = engine.redeem("f" * 64)
     assert denied.decision.reason is DenialReason.UNKNOWN_CREDENTIAL
     assert denied.audit_event_id is not None
 
     engine.revoke_credential(issued.credential.id)
-    revoked = engine.redeem(token, "carport_gate")
+    revoked = engine.redeem(token)
     assert revoked.decision.reason is DenialReason.REVOKED
 
     events = engine.list_audit_events()
@@ -469,8 +437,6 @@ def test_redeem_audit_log_for_authorised_and_denied_attempts(tmp_path: Path) -> 
     assert events[2].authorised is True
     assert events[2].denial_reason is None
     assert events[2].timestamp == T0
-    assert events[2].gate_command_result is None
-    assert events[2].gate_confirmed_at is None
     assert events[2].credential_fingerprint == issued.credential.fingerprint
     assert issued.token not in repr(events)
     assert all(event.id > 0 for event in events)
@@ -492,7 +458,6 @@ def test_concurrent_redemption_is_atomic(tmp_path: Path, max_uses: int, threads:
     issued = engine.create_credential(
         name="Concurrent",
         credential_type=CredentialType.LIMITED_USE,
-        permitted_access_points=["carport_gate"],
         max_uses=max_uses,
     )
     token = issued.credential.token_hash
@@ -500,7 +465,7 @@ def test_concurrent_redemption_is_atomic(tmp_path: Path, max_uses: int, threads:
 
     def attempt(_: int) -> Any:
         barrier.wait(timeout=5)
-        return engine.redeem(token, "carport_gate", at=T0)
+        return engine.redeem(token, at=T0)
 
     with ThreadPoolExecutor(max_workers=threads) as executor:
         results = list(executor.map(attempt, range(threads)))
@@ -525,13 +490,13 @@ def test_engine_fails_closed_when_database_unavailable(tmp_path: Path) -> None:
     engine = CredentialEngine(Database(tmp_path), timezone="Asia/Bangkok", clock=FixedClock())
     token = "a" * 64
 
-    decision = engine.evaluate(token, "carport_gate")
+    decision = engine.evaluate(token)
     assert decision.authorised is False
     assert decision.reason is DenialReason.ENGINE_UNAVAILABLE
     assert decision.credential is None
     assert len(decision.fingerprint) == 12
 
-    redemption = engine.redeem(token, "carport_gate")
+    redemption = engine.redeem(token)
     assert redemption.decision.authorised is False
     assert redemption.decision.reason is DenialReason.ENGINE_UNAVAILABLE
     assert redemption.audit_event_id is None
@@ -553,9 +518,9 @@ def test_audit_retention_pruning(tmp_path: Path) -> None:
     engine, clock = make_engine(tmp_path)
     issued = create_permanent(engine)
     token = issued.credential.token_hash
-    engine.redeem(token, "carport_gate", at=T0)
+    engine.redeem(token, at=T0)
     clock.advance(days=10)
-    engine.redeem(token, "carport_gate")
+    engine.redeem(token)
 
     removed = engine.prune_audit_events(90, at=T0 + timedelta(days=100))
     assert removed == 1
@@ -579,42 +544,32 @@ def test_invalid_token_factory_fails_without_inserting(tmp_path: Path) -> None:
     assert engine.list_credentials() == []
 
 
-def test_record_denial_update_gate_outcome_and_audit_summary(tmp_path: Path) -> None:
+def test_record_denial_and_audit_summary(tmp_path: Path) -> None:
     engine, clock = make_engine(tmp_path)
     issued = create_permanent(engine)
     token = issued.credential.token_hash
 
-    gate_denial = engine.record_denial(
+    denial = engine.record_denial(
         token,
-        "carport_gate",
-        DenialReason.GATE_NOT_CLOSED,
+        DenialReason.REVOKED,
         at=T0,
         credential=issued.credential,
     )
-    assert gate_denial.authorised is False
-    assert gate_denial.denial_reason is DenialReason.GATE_NOT_CLOSED
-    assert gate_denial.credential_id == issued.credential.id
-    assert gate_denial.gate_command_result is None
+    assert denial.authorised is False
+    assert denial.denial_reason is DenialReason.REVOKED
+    assert denial.credential_id == issued.credential.id
 
-    unknown_denial = engine.record_denial(
+    unknown = engine.record_denial(
         "b" * 64,
-        "carport_gate",
         DenialReason.UNKNOWN_CREDENTIAL,
         at=T0,
     )
-    assert unknown_denial.credential_id is None
+    assert unknown.credential_id is None
 
     clock.advance(minutes=1)
-    redemption = engine.redeem(token, "carport_gate")
+    redemption = engine.redeem(token)
     assert redemption.audit_event_id is not None
-    updated = engine.update_gate_outcome(
-        redemption.audit_event_id,
-        command_result=GateCommandResult.SUBMITTED,
-        confirmed_at=T0 + timedelta(minutes=1, seconds=2),
-    )
-    assert updated.gate_command_result == GateCommandResult.SUBMITTED.value
-    assert updated.gate_confirmed_at == T0 + timedelta(minutes=1, seconds=2)
-    assert engine.get_audit_event(redemption.audit_event_id) == updated
+    assert engine.get_audit_event(redemption.audit_event_id) is not None
     assert engine.get_audit_event(999999) is None
 
     summary = engine.audit_summary()
@@ -622,12 +577,5 @@ def test_record_denial_update_gate_outcome_and_audit_summary(tmp_path: Path) -> 
     assert summary.total_denied == 2
     assert summary.last_authorised_at == T0 + timedelta(minutes=1)
     assert summary.last_denied_at == T0
-
     with pytest.raises(CredentialValidationError):
-        engine.update_gate_outcome(redemption.audit_event_id)
-    with pytest.raises(CredentialValidationError):
-        engine.update_gate_outcome(redemption.audit_event_id, command_result="not-a-result")
-    with pytest.raises(AuditEventNotFoundError):
-        engine.update_gate_outcome(999999, command_result=GateCommandResult.FAILED)
-    with pytest.raises(CredentialValidationError):
-        engine.record_denial(token, "carport_gate", "revoked")  # type: ignore[arg-type]
+        engine.record_denial(token, "revoked")  # type: ignore[arg-type]

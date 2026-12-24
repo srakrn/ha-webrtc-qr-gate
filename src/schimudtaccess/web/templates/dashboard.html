@@ -163,7 +163,7 @@
     <details class="disclosure">
       <summary>Diagnostics</summary>
       <dl class="diagnostics">
-        <div><dt>Action configuration</dt><dd>{% if action_load_error %}Invalid: {{ action_load_error }}{% elif action_set_count %}{{ action_set_count }} action set{{ "" if action_set_count == 1 else "s" }} loaded{% else %}Not configured{% endif %}</dd></div>
+        <div><dt>Action configuration</dt><dd>{% if action_set_count %}{{ action_set_count }} action set{{ "" if action_set_count == 1 else "s" }} configured{% else %}Not configured{% endif %}</dd></div>
         <div><dt>Process memory</dt><dd class="num">{{ resources.process_max_rss_mib }} MiB</dd></div>
         <div><dt>Process CPU time</dt><dd class="num">{{ resources.process_cpu_seconds }} s</dd></div>
         <div><dt>Host load</dt><dd class="num">{{ resources.host_load_1m if resources.host_load_1m is not none else "n/a" }} / {{ resources.host_load_5m if resources.host_load_5m is not none else "n/a" }} / {{ resources.host_load_15m if resources.host_load_15m is not none else "n/a" }}</dd></div>

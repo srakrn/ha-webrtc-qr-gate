@@ -132,7 +132,6 @@ def test_state_messages_and_access_event_payload() -> None:
         timestamp=T0,
         credential_id="cred-1",
         credential_name="Visitor",
-        access_point="carport_gate",
         authorised=True,
         denial_reason=None,
         action_set="carport_entry",
@@ -193,7 +192,6 @@ def test_mqtt_publisher_events_only_when_connected_and_close() -> None:
         timestamp=T0,
         credential_id="cred-1",
         credential_name="Visitor",
-        access_point="carport_gate",
         authorised=False,
         denial_reason="revoked",
     )

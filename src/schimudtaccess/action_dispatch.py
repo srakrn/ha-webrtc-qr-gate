@@ -12,7 +12,7 @@ from typing import Protocol
 
 import httpx
 
-from schimudtaccess.action_config import Action, ActionPlan, AutomationAction
+from schimudtaccess.actions import Action, ActionPlan, AutomationAction
 from schimudtaccess.config import Settings
 from schimudtaccess.db import Database, DatabaseError
 from schimudtaccess.timeutils import ensure_utc, format_timestamp, utc_now

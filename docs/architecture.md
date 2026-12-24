@@ -24,7 +24,7 @@ FastAPI admin service (src/schimudtaccess/main.py)
   │         ├─ DuplicateSuppressor (per token-hash)
   │         └─ AccessController (src/schimudtaccess/access.py)
   │              ├─ CredentialEngine -> SQLite + audit log
-  │              ├─ ActionRegistry -> trusted TOML action sets
+  │              ├─ ActionSetStore -> SQLite/web-managed action sets
   │              ├─ CooldownStore -> SQLite claims per credential hash
   │              ├─ ActionDispatcher -> Home Assistant automation.trigger
   │              └─ Publisher -> MQTT discovery/events/state
@@ -39,9 +39,9 @@ The administration API stays responsive if the stream, scanner, Home Assistant,
 MQTT broker or database fails. The embedded worker catches stream/session
 errors, the CLI is a separate process, `/healthz` only returns liveness status,
 and credential evaluation/redemption fail closed. The scanner remains dry-run
-unless `dry_run=false`. Action definitions come from a trusted TOML file; invalid
-changes leave the last valid configuration active, and a missing action set
-fails closed without consuming a credential use. Physical actuation has not
+unless `dry_run=false`. Action sets are stored in SQLite and managed through the
+admin web interface. A disabled or unavailable action set fails closed without
+consuming a credential use. Physical actuation has not
 been approved.
 
 ## Configuration
@@ -55,8 +55,8 @@ suppression window. The RTSP URL and tokens/secrets use `SecretStr`. RTSP must
 point at go2rtc (never a direct camera connection).
 
 Phase 2 settings: `timezone=Asia/Bangkok` (verified stack timezone), logical
-`access_point=carport_gate`, `audit_retention_days=90`. Action settings:
-`actions_config_path`, `dispatch_in_flight_seconds=30`, `ha_url`, `ha_token`,
+`audit_retention_days=90`. Action settings:
+`dispatch_in_flight_seconds=30`, `ha_url`, `ha_token`,
 `ha_verify_tls=true`, `ha_timeout_seconds=5`, plus MQTT host/port/credentials/TLS,
 discovery prefix `homeassistant`, topic prefix `schimudtaccess`, client ID and
 publish interval. See `docs/actions.md`. Phase 4 settings:
@@ -135,7 +135,7 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   lifespan runs migrations and audit-retention pruning at startup; failures are
   logged and operations fail closed.
 - **Credential creation.** `CredentialEngine.create_credential()` validates
-  names, access points, notes and type policies, then returns an
+  names, notes and type policies, then returns an
   `IssuedCredential` containing the stored credential metadata and the raw
   token exactly once (`repr` redacts the token) plus a `payload` property for
   QR rendering. New tokens use 18 random bytes via
@@ -164,7 +164,7 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   fail-closed `engine_unavailable` denial.
 - **Audit log.** Every redemption and `record_denial()` call writes a row with
   UTC timestamp, credential ID (null for unknown tokens), 12-character
-  fingerprint, access point, authorisation result and denial reason.
+  fingerprint, authorisation result and denial reason.
   `action_dispatches` / `action_attempts` record each configured action and its
   result; `audit_summary()` supplies counters; `list_audit_events()` filters by
   credential and bounded limit; `prune_audit_events()` enforces
@@ -173,10 +173,11 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
 
 ## Configurable actions and access flow (ADR 0013)
 
-- `ActionRegistry` loads and validates the trusted TOML action file as one unit.
-  It reloads changed files atomically, keeps the last valid configuration after
-  an invalid edit, and resolves immutable action plans. Only `ha_automation`
-  actions are currently supported.
+- `ActionSetStore` manages validated action sets, ordered Home Assistant
+  automation IDs, cooldowns, enable flags and failure bindings in SQLite through
+  authenticated, CSRF-protected admin forms. Updates are transactional and a
+  scan pins an immutable plan before dispatch. Only `ha_automation` actions are
+  currently supported.
 - `AccessController` evaluates credentials and resolves the credential's action
   set before reserving anything. An authorised scan claims a persistent SQLite
   cooldown/in-flight row keyed by credential hash, atomically redeems usage,
@@ -209,8 +210,8 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   timestamp/result and a scanner enable/disable switch. The switch command
   topic `<prefix>/scanner/enabled/set` (ON/OFF) toggles the supervisor.
 - Structured JSON events are published on `<prefix>/event/access` with audit
-  event ID, timestamp, credential ID/name, access point, authorisation result,
-  denial reason, action set, overall action result and per-action attempts. Raw
+  event ID, timestamp, credential ID/name, authorisation result, denial reason,
+  action set, overall action result and per-action attempts. Raw
   tokens/payloads are never published.
 
 ## Administration UI and authentication (Phase 4)

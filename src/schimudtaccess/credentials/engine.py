@@ -15,20 +15,15 @@ from schimudtaccess.config import Settings
 from schimudtaccess.credentials.models import (
     AccessDecision,
     AuditEvent,
-    AuditEventNotFoundError,
     AuditSummary,
     Credential,
     CredentialNotFoundError,
     CredentialType,
     CredentialValidationError,
     DenialReason,
-    GateCommandResult,
     IssuedCredential,
     RecurringWindow,
     Redemption,
-    normalize_access_point,
-    normalize_access_points,
-    normalize_action_set,
 )
 from schimudtaccess.credentials.tokens import (
     generate_token,
@@ -104,13 +99,12 @@ class CredentialEngine:
         *,
         name: str,
         credential_type: CredentialType | str,
-        permitted_access_points: Iterable[str],
         valid_from: datetime | None = None,
         valid_until: datetime | None = None,
         max_uses: int | None = None,
         recurring_windows: Iterable[RecurringWindow] = (),
         notes: str = "",
-        action_set: str | None = None,
+        action_set_id: str | None = None,
     ) -> IssuedCredential:
         now = self._now()
         try:
@@ -121,8 +115,7 @@ class CredentialEngine:
             ) from exc
         name_value = _normalize_name(name)
         notes_value = _normalize_notes(notes)
-        access_points = normalize_access_points(permitted_access_points)
-        action_set_value = normalize_action_set(action_set)
+        action_set_value = None if action_set_id is None else action_set_id.strip() or None
         windows = _normalize_recurring_windows(recurring_windows)
         valid_from_value = now if valid_from is None else _coerce_datetime(valid_from, "valid_from")
         valid_until_value = (
@@ -150,8 +143,7 @@ class CredentialEngine:
             valid_until=valid_until_value,
             max_uses=max_uses_value,
             use_count=0,
-            permitted_access_points=access_points,
-            action_set=action_set_value,
+            action_set_id=action_set_value,
             recurring_windows=windows,
             notes=notes_value,
             created_at=now,
@@ -164,9 +156,9 @@ class CredentialEngine:
                     """
                     INSERT INTO credentials (
                         id, name, token_hash, credential_type, valid_from, valid_until,
-                        max_uses, use_count, permitted_access_points, action_set,
+                        max_uses, use_count, action_set_id,
                         recurring_windows, notes, created_at, revoked_at, last_accessed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         credential.id,
@@ -177,8 +169,7 @@ class CredentialEngine:
                         _format_optional_timestamp(credential.valid_until),
                         credential.max_uses,
                         credential.use_count,
-                        _encode_json(list(credential.permitted_access_points)),
-                        credential.action_set,
+                        credential.action_set_id,
                         _encode_json([window.to_dict() for window in credential.recurring_windows]),
                         credential.notes,
                         format_timestamp(credential.created_at),
@@ -238,16 +229,44 @@ class CredentialEngine:
         except (DatabaseError, sqlite3.Error) as exc:
             raise CredentialStoreError("failed to revoke credential") from exc
 
+    def assign_action_set(self, credential_id: str, action_set_id: str) -> Credential:
+        """Assign an existing enabled action set without changing the QR token."""
+        cleaned = action_set_id.strip()
+        if not cleaned:
+            raise CredentialValidationError("action set is required")
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                row = conn.execute(
+                    "SELECT enabled FROM action_sets WHERE id = ?", (cleaned,)
+                ).fetchone()
+                if row is None or not bool(row["enabled"]):
+                    raise CredentialValidationError("action set is unavailable")
+                cursor = conn.execute(
+                    "UPDATE credentials SET action_set_id = ? WHERE id = ?",
+                    (cleaned, credential_id),
+                )
+                if cursor.rowcount != 1:
+                    raise CredentialNotFoundError(credential_id)
+                updated = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                assert updated is not None
+                return _row_to_credential(updated)
+        except CredentialNotFoundError:
+            raise
+        except (CredentialValidationError, DatabaseError, sqlite3.Error) as exc:
+            if isinstance(exc, CredentialValidationError):
+                raise
+            raise CredentialStoreError("failed to assign action set") from exc
+
     def evaluate(
         self,
         token_hash_value: str,
-        access_point: str,
         *,
         at: datetime | None = None,
     ) -> AccessDecision:
         """Evaluate a credential without consuming usage or writing audit rows."""
         now = self._resolve_time(at)
-        point = normalize_access_point(access_point)
         fingerprint = token_fingerprint(token_hash_value)
         try:
             with self._database.connection() as conn:
@@ -262,7 +281,7 @@ class CredentialEngine:
                     fingerprint=fingerprint,
                 )
             credential = _row_to_credential(row)
-            return self._decision_for(credential, point, now)
+            return self._decision_for(credential, now)
         except (DatabaseError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
             logger.error(
                 "credential evaluation unavailable; failing closed fingerprint=%s error=%s",
@@ -279,7 +298,6 @@ class CredentialEngine:
     def redeem(
         self,
         token_hash_value: str,
-        access_point: str,
         *,
         at: datetime | None = None,
         cancelled: Callable[[], bool] | None = None,
@@ -293,7 +311,6 @@ class CredentialEngine:
         returns without reserving usage or writing an audit row.
         """
         explicit_time = None if at is None else _coerce_datetime(at, "at")
-        point = normalize_access_point(access_point)
         fingerprint = token_fingerprint(token_hash_value)
         try:
             with self._database.transaction(immediate=True) as conn:
@@ -313,7 +330,6 @@ class CredentialEngine:
                     audit_id = _insert_audit(
                         conn,
                         timestamp=now,
-                        access_point=point,
                         decision=decision,
                     )
                     return Redemption(
@@ -323,7 +339,7 @@ class CredentialEngine:
                     )
 
                 credential = _row_to_credential(row)
-                decision = self._decision_for(credential, point, now)
+                decision = self._decision_for(credential, now)
                 if decision.authorised:
                     cursor = conn.execute(
                         """
@@ -354,7 +370,6 @@ class CredentialEngine:
                     audit_id = _insert_audit(
                         conn,
                         timestamp=now,
-                        access_point=point,
                         decision=decision,
                     )
                     return Redemption(
@@ -366,7 +381,6 @@ class CredentialEngine:
                 audit_id = _insert_audit(
                     conn,
                     timestamp=now,
-                    access_point=point,
                     decision=decision,
                 )
                 return Redemption(
@@ -411,7 +425,6 @@ class CredentialEngine:
     def record_denial(
         self,
         token_hash_value: str,
-        access_point: str,
         reason: DenialReason,
         *,
         at: datetime | None = None,
@@ -421,7 +434,6 @@ class CredentialEngine:
         if not isinstance(reason, DenialReason):
             raise CredentialValidationError("reason must be a DenialReason")
         now = self._resolve_time(at)
-        point = normalize_access_point(access_point)
         fingerprint = (
             credential.fingerprint
             if credential is not None
@@ -439,16 +451,14 @@ class CredentialEngine:
                 cursor = conn.execute(
                     """
                     INSERT INTO audit_events (
-                        timestamp, credential_id, credential_fingerprint, access_point,
-                        authorization_result, denial_reason, gate_command_result,
-                        gate_confirmed_at
-                    ) VALUES (?, ?, ?, ?, 'denied', ?, NULL, NULL)
+                        timestamp, credential_id, credential_fingerprint,
+                        authorization_result, denial_reason
+                    ) VALUES (?, ?, ?, 'denied', ?)
                     """,
                     (
                         format_timestamp(now),
                         credential_id,
                         fingerprint,
-                        point,
                         reason.value,
                     ),
                 )
@@ -463,54 +473,6 @@ class CredentialEngine:
                 return _row_to_audit_event(row)
         except (DatabaseError, sqlite3.Error) as exc:
             raise CredentialStoreError("failed to record denied access") from exc
-
-    def update_gate_outcome(
-        self,
-        audit_event_id: int,
-        *,
-        command_result: GateCommandResult | str | None = None,
-        confirmed_at: datetime | None = None,
-    ) -> AuditEvent:
-        if command_result is None and confirmed_at is None:
-            raise CredentialValidationError(
-                "command_result or confirmed_at must be provided to update a gate outcome"
-            )
-        fields: list[str] = []
-        params: list[object] = []
-        if command_result is not None:
-            try:
-                result_value = GateCommandResult(str(command_result)).value
-            except ValueError as exc:
-                raise CredentialValidationError(
-                    f"unknown gate command result: {command_result!r}"
-                ) from exc
-            fields.append("gate_command_result = ?")
-            params.append(result_value)
-        if confirmed_at is not None:
-            fields.append("gate_confirmed_at = ?")
-            params.append(format_timestamp(_coerce_datetime(confirmed_at, "confirmed_at")))
-        try:
-            with self._database.transaction(immediate=True) as conn:
-                existing = conn.execute(
-                    "SELECT * FROM audit_events WHERE id = ?", (audit_event_id,)
-                ).fetchone()
-                if existing is None:
-                    raise AuditEventNotFoundError(str(audit_event_id))
-                params.append(audit_event_id)
-                conn.execute(
-                    f"UPDATE audit_events SET {', '.join(fields)} WHERE id = ?",
-                    params,
-                )
-                row = conn.execute(
-                    "SELECT * FROM audit_events WHERE id = ?", (audit_event_id,)
-                ).fetchone()
-                if row is None:  # pragma: no cover - defensive invariant
-                    raise CredentialStoreError("audit event could not be reloaded")
-                return _row_to_audit_event(row)
-        except AuditEventNotFoundError:
-            raise
-        except (DatabaseError, sqlite3.Error) as exc:
-            raise CredentialStoreError("failed to update gate outcome") from exc
 
     def audit_summary(self) -> AuditSummary:
         try:
@@ -604,9 +566,7 @@ class CredentialEngine:
         except (DatabaseError, sqlite3.Error) as exc:
             raise CredentialStoreError("failed to prune audit events") from exc
 
-    def _decision_for(
-        self, credential: Credential, access_point: str, at: datetime
-    ) -> AccessDecision:
+    def _decision_for(self, credential: Credential, at: datetime) -> AccessDecision:
         reason: DenialReason | None = None
         if credential.revoked_at is not None:
             reason = DenialReason.REVOKED
@@ -616,8 +576,6 @@ class CredentialEngine:
             reason = DenialReason.EXPIRED
         elif credential.max_uses is not None and credential.use_count >= credential.max_uses:
             reason = DenialReason.USAGE_LIMIT_REACHED
-        elif access_point not in credential.permitted_access_points:
-            reason = DenialReason.ACCESS_POINT_NOT_PERMITTED
         elif credential.recurring_windows:
             local_time = at.astimezone(self._timezone)
             if not any(window.matches(local_time) for window in credential.recurring_windows):
@@ -752,13 +710,6 @@ def _parse_recurring_windows(raw: str) -> tuple[RecurringWindow, ...]:
     return tuple(RecurringWindow.from_dict(item) for item in parsed)
 
 
-def _parse_access_points(raw: str) -> tuple[str, ...]:
-    parsed = json.loads(raw)
-    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
-        raise ValueError("permitted_access_points must be a JSON string array")
-    return normalize_access_points(parsed)
-
-
 def _row_to_credential(row: sqlite3.Row) -> Credential:
     return Credential(
         id=str(row["id"]),
@@ -771,8 +722,7 @@ def _row_to_credential(row: sqlite3.Row) -> Credential:
         ),
         max_uses=None if row["max_uses"] is None else int(row["max_uses"]),
         use_count=int(row["use_count"]),
-        permitted_access_points=_parse_access_points(str(row["permitted_access_points"])),
-        action_set=(None if row["action_set"] is None else str(row["action_set"])),
+        action_set_id=(None if row["action_set_id"] is None else str(row["action_set_id"])),
         recurring_windows=_parse_recurring_windows(str(row["recurring_windows"])),
         notes=str(row["notes"]),
         created_at=parse_timestamp(str(row["created_at"])),
@@ -792,17 +742,8 @@ def _row_to_audit_event(row: sqlite3.Row) -> AuditEvent:
         timestamp=parse_timestamp(str(row["timestamp"])),
         credential_id=None if row["credential_id"] is None else str(row["credential_id"]),
         credential_fingerprint=str(row["credential_fingerprint"]),
-        access_point=str(row["access_point"]),
         authorised=str(row["authorization_result"]) == "authorised",
         denial_reason=None if denial_raw is None else DenialReason(str(denial_raw)),
-        gate_command_result=(
-            None if row["gate_command_result"] is None else str(row["gate_command_result"])
-        ),
-        gate_confirmed_at=(
-            None
-            if row["gate_confirmed_at"] is None
-            else parse_timestamp(str(row["gate_confirmed_at"]))
-        ),
     )
 
 
@@ -839,7 +780,6 @@ def _insert_audit(
     conn: sqlite3.Connection,
     *,
     timestamp: datetime,
-    access_point: str,
     decision: AccessDecision,
 ) -> int:
     credential_id = decision.credential.id if decision.credential is not None else None
@@ -848,15 +788,14 @@ def _insert_audit(
     cursor = conn.execute(
         """
         INSERT INTO audit_events (
-            timestamp, credential_id, credential_fingerprint, access_point,
-            authorization_result, denial_reason, gate_command_result, gate_confirmed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
+            timestamp, credential_id, credential_fingerprint,
+            authorization_result, denial_reason
+        ) VALUES (?, ?, ?, ?, ?)
         """,
         (
             format_timestamp(timestamp),
             credential_id,
             decision.fingerprint,
-            access_point,
             result,
             denial_reason,
         ),
