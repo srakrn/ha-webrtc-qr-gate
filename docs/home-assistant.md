@@ -21,8 +21,8 @@ asynchronously in Home Assistant and its eventual outcome is not visible here.
 Automations are trusted operator code and can perform any Home Assistant action,
 including closing a gate. The former direct open-only cover adapter and gate
 state confirmation polling were removed by ADR 0013. Do not bind an automation
-that can open physical access to a failure reason an arbitrary visitor can
-trigger.
+that can open physical access to a failure reason or generic QR notification
+that an arbitrary visitor can trigger.
 
 Operators can test the configured connection and a saved action set from the
 admin **Actions** page. The connection test makes a read-only `GET /api/`
@@ -85,3 +85,25 @@ retained) on `<prefix>/event/access`. Example fields:
 
 Raw credential tokens and QR payloads are never published. Home Assistant
 unavailability or MQTT disconnects never queue or replay actions.
+
+## Generic QR events
+
+Deduplicated non-credential QR detections publish JSON (not retained) on
+`<prefix>/event/generic_qr`. Only a non-reversible fingerprint is included; the
+decoded content is never published. Example fields:
+
+```json
+{
+  "timestamp": "2026-12-23T09:00:00.000000+00:00",
+  "qr_fingerprint": "bc9a4521b48b",
+  "action_set": "QR notification",
+  "action_result": "accepted",
+  "action_results": [
+    {"action_id": "automation.notify_generic_qr", "result": "accepted", "detail": "trigger accepted"}
+  ]
+}
+```
+
+`action_set` and `action_result` are null when no generic QR notification
+action set is bound. A configured action set can also be triggered directly;
+see [actions.md](actions.md).

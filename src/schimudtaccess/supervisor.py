@@ -10,7 +10,7 @@ from schimudtaccess.access import AccessController
 from schimudtaccess.config import Settings
 from schimudtaccess.runtime import RuntimeState
 from schimudtaccess.scanner.calibration import settings_with_saved_lens_correction
-from schimudtaccess.scanner.detector import CredentialCandidate
+from schimudtaccess.scanner.detector import CredentialCandidate, GenericQrCandidate
 from schimudtaccess.scanner.lock import ScannerAlreadyRunningError, ScannerLock
 from schimudtaccess.scanner.worker import ScannerWorker
 
@@ -28,9 +28,13 @@ def default_worker_factory(
     def handle(candidate: CredentialCandidate) -> None:
         access_controller.handle_candidate(candidate, stop_event=stop_event)
 
+    def handle_generic(generic: GenericQrCandidate) -> None:
+        access_controller.handle_generic_qr(generic, stop_event=stop_event)
+
     return ScannerWorker(
         settings,
         handle,
+        generic_handler=handle_generic,
         observer=runtime,
     )
 

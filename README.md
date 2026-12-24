@@ -184,7 +184,10 @@ SchimudtACCESS is a physical security system, not a convenience automation.
   `HttpOnly` cookies, and fail closed when unconfigured.
 - QR credentials accept the compact `sa:v2:<token>` envelope for new
   credentials and legacy `schimudtaccess:v1:<token>` codes (ADR 0006/0010); the
-  scanner ignores unrelated QR codes and never executes decoded content.
+  scanner never executes decoded content. Unrelated QR codes are reduced to a
+  non-reversible fingerprint for optional deduplicated generic QR notification
+  and MQTT events, subject to the same global failure-action budget as failure
+  rules.
 
 ## Documentation
 

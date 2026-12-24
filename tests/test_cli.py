@@ -82,6 +82,38 @@ def test_run_cli_reports_detection_without_logging_raw_token(
     assert token_hash(VALID_TOKEN)[:12] in caplog.text
 
 
+def test_run_cli_logs_generic_qr_fingerprint_without_content(
+    tmp_path: Any, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    payload = "https://example.com/some-qr"
+    image = make_qr_frame(payload)
+    stop_event = threading.Event()
+
+    def factory(_settings: Settings, buffer: FrameBuffer) -> StreamSession:
+        return OneFrameSession(buffer, image, stop_event.set)
+
+    settings = make_settings(tmp_path)
+    caplog.set_level("INFO")
+    result = run_cli(
+        settings,
+        duration=None,
+        json_output=True,
+        session_factory=factory,
+        stop_event=stop_event,
+    )
+
+    output = capsys.readouterr().out
+    stats = json.loads(output)["stats"]
+    assert result == 0
+    assert stats["unrelated_qr_ignored"] == 1
+    assert stats["generic_qr_emitted"] == 1
+    assert stats["candidates_emitted"] == 0
+    assert payload not in output
+    assert payload not in caplog.text
+    assert "generic QR detected" in caplog.text
+    assert "dry-run: no notification dispatched" in caplog.text
+
+
 def test_run_cli_rejects_missing_url(tmp_path: Any) -> None:
     settings = Settings(
         _env_file=None,

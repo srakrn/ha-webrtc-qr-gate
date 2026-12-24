@@ -24,9 +24,9 @@ Read this file, [ROADMAP.md](ROADMAP.md) and the current phase before changing c
   ADR 0005/0006/0010). It defaults to `dry_run=true`; no physical gate
   actuation is approved. With `dry_run=false`, authorised scans invoke the
   assigned action set and its Home Assistant automation triggers exactly once.
-  Failure-action invocations are bounded by a persistent global per-window
-  budget configured in the admin interface; excess attempts are audited as
-  throttled without invoking HA.
+  Failure-action invocations, including optional generic QR notifications, are
+  bounded by a persistent global per-window budget configured in the admin
+  interface; excess attempts are recorded as throttled without invoking HA.
 - The credential engine (`schimudtaccess.credentials` and `schimudtaccess.db`)
   provides SQLite migrations, secure token issuance (hashes only), credential
   types and validation, expiry/revocation/usage limits, recurring windows,
@@ -68,7 +68,9 @@ that touch real infrastructure.
   concurrently.
 - Store token hashes, never plaintext tokens; never log, publish (MQTT) or return raw
   tokens after creation. Never persist video frames by default.
-- Never navigate to or execute decoded QR content; ignore unrelated QR codes.
+- Never navigate to or execute decoded QR content; unrelated QR codes may only
+  be reduced to a non-reversible fingerprint for deduplicated notification and
+  must never be treated as credentials.
 - Keep the admin service LAN/VPN-only by default; protect admin endpoints against
   unauthorised access and CSRF; health endpoints must not leak sensitive information.
 - Do not commit `.env`, real secrets, database files or captured data.

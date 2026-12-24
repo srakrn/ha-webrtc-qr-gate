@@ -9,7 +9,9 @@ import zxingcpp
 
 from schimudtaccess.scanner.detector import (
     CredentialCandidate,
+    GenericQrCandidate,
     QrDetector,
+    generic_qr_hash,
     parse_credential_payload,
     token_hash,
 )
@@ -110,19 +112,27 @@ def test_detector_finds_compact_v2_qr_candidate() -> None:
     assert result.candidates[0] == CredentialCandidate(token_hash=token_hash(token))
 
 
-def test_detector_ignores_unrelated_qr_codes() -> None:
-    frame = make_qr_frame("https://example.com/not-a-credential")
+def test_detector_ignores_unrelated_qr_codes_but_fingerprints_them() -> None:
+    payload = "https://example.com/not-a-credential"
+    frame = make_qr_frame(payload)
 
     result = QrDetector().detect(frame)
 
     assert result.candidates == ()
     assert result.unrelated_qr_count == 1
+    assert len(result.generic_qrs) == 1
+    generic = result.generic_qrs[0]
+    assert generic == GenericQrCandidate(content_hash=generic_qr_hash(payload))
+    assert generic.content_hash != token_hash(payload)
+    assert payload not in repr(generic)
+    assert len(generic.fingerprint) == 12
 
 
 def test_detector_returns_nothing_for_blank_frame() -> None:
     result = QrDetector().detect(np.full((480, 640), 255, dtype=np.uint8))
 
     assert result.candidates == ()
+    assert result.generic_qrs == ()
     assert result.unrelated_qr_count == 0
 
 

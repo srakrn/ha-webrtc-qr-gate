@@ -5,13 +5,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from schimudtaccess.config import Settings
-from schimudtaccess.events import AccessEvent
+from schimudtaccess.events import AccessEvent, GenericQrEvent
 from schimudtaccess.publisher import (
     MqttPublisher,
     StatusReporter,
     access_event_payload,
     build_state_messages,
     discovery_configs,
+    generic_qr_event_payload,
 )
 from schimudtaccess.runtime import RuntimeSnapshot
 
@@ -144,6 +145,17 @@ def test_state_messages_and_access_event_payload() -> None:
     assert payload["action_result"] == "accepted"
     assert "token" not in payload
 
+    generic_event = GenericQrEvent(
+        timestamp=T0,
+        qr_fingerprint="abcdef012345",
+        action_set="QR notification",
+        action_result="accepted",
+    )
+    generic_payload = json.loads(generic_qr_event_payload(generic_event))
+    assert generic_payload["qr_fingerprint"] == "abcdef012345"
+    assert generic_payload["action_set"] == "QR notification"
+    assert "content" not in generic_payload
+
 
 def test_mqtt_publisher_connect_publishes_discovery_and_state() -> None:
     settings = mqtt_settings()
@@ -204,9 +216,21 @@ def test_mqtt_publisher_events_only_when_connected_and_close() -> None:
     assert all("revoked" in item[1] for item in event_publishes)
 
     client.published.clear()
+    generic_event = GenericQrEvent(
+        timestamp=T0,
+        qr_fingerprint="abcdef012345",
+        action_set="QR notification",
+        action_result="accepted",
+    )
+    publisher.publish_generic_qr_event(generic_event)
+    assert client.published[0][0] == "schimudtaccess/event/generic_qr"
+    assert json.loads(client.published[0][1])["qr_fingerprint"] == "abcdef012345"
+
+    client.published.clear()
     client.connected = False
     publisher.publish_snapshot(snapshot())
     publisher.publish_access_event(event)
+    publisher.publish_generic_qr_event(generic_event)
     assert client.published == []
 
     client.connected = True
@@ -225,6 +249,9 @@ def test_status_reporter_publishes_snapshot() -> None:
             published.append(item)
 
         def publish_access_event(self, event: AccessEvent) -> None:
+            return None
+
+        def publish_generic_qr_event(self, event: GenericQrEvent) -> None:
             return None
 
         def close(self) -> None:

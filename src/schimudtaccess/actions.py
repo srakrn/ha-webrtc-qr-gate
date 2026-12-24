@@ -29,6 +29,7 @@ FAILURE_REASONS = (
     DenialReason.ACTION_SET_UNAVAILABLE,
 )
 _FAILURE_REASON_VALUES = frozenset(reason.value for reason in FAILURE_REASONS)
+GENERIC_QR_TRIGGER = "generic_qr"
 DEFAULT_FAILURE_ACTION_MAX_INVOCATIONS = 10
 DEFAULT_FAILURE_ACTION_WINDOW_SECONDS = 60.0
 
@@ -405,6 +406,44 @@ class ActionSetStore:
                 conn.execute("DELETE FROM failure_bindings WHERE reason = ?", (reason.value,))
         except (DatabaseError, sqlite3.Error) as exc:
             raise ActionStoreError("failed to clear failure binding") from exc
+
+    def generic_qr_binding_id(self) -> str | None:
+        try:
+            with self._database.connection() as conn:
+                row = conn.execute(
+                    "SELECT action_set_id FROM failure_bindings WHERE reason = ?",
+                    (GENERIC_QR_TRIGGER,),
+                ).fetchone()
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise ActionStoreError("failed to read generic QR binding") from exc
+        return None if row is None else str(row["action_set_id"])
+
+    def generic_qr_plan(self) -> ActionPlan | None:
+        return self.resolve_plan(self.generic_qr_binding_id())
+
+    def set_generic_qr_binding(self, action_set_id: str) -> None:
+        record = self.get_set(action_set_id)
+        if record is None or not record.enabled:
+            raise ActionValidationError("generic QR notifications require an enabled action set")
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO failure_bindings (reason, action_set_id)
+                    VALUES (?, ?)
+                    ON CONFLICT(reason) DO UPDATE SET action_set_id = excluded.action_set_id
+                    """,
+                    (GENERIC_QR_TRIGGER, action_set_id),
+                )
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise ActionStoreError("failed to save generic QR binding") from exc
+
+    def clear_generic_qr_binding(self) -> None:
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                conn.execute("DELETE FROM failure_bindings WHERE reason = ?", (GENERIC_QR_TRIGGER,))
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise ActionStoreError("failed to clear generic QR binding") from exc
 
     def dispatch_policy(self) -> ActionDispatchPolicy:
         try:

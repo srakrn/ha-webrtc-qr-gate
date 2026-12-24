@@ -18,9 +18,9 @@ from schimudtaccess.actions import ActionSetStore
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import CredentialEngine, CredentialType, DenialReason, token_hash
 from schimudtaccess.db import Database
-from schimudtaccess.events import AccessEvent
+from schimudtaccess.events import AccessEvent, GenericQrEvent
 from schimudtaccess.runtime import RuntimeState
-from schimudtaccess.scanner.detector import CredentialCandidate
+from schimudtaccess.scanner.detector import CredentialCandidate, GenericQrCandidate
 
 T0 = datetime(2026, 12, 23, 9, 0, tzinfo=UTC)
 
@@ -51,6 +51,7 @@ class FakeClient:
 class RecordingPublisher:
     def __init__(self) -> None:
         self.events: list[AccessEvent] = []
+        self.generic_qr_events: list[GenericQrEvent] = []
         self.snapshots: list[Any] = []
 
     def publish_snapshot(self, snapshot: Any) -> None:
@@ -58,6 +59,9 @@ class RecordingPublisher:
 
     def publish_access_event(self, event: AccessEvent) -> None:
         self.events.append(event)
+
+    def publish_generic_qr_event(self, event: GenericQrEvent) -> None:
+        self.generic_qr_events.append(event)
 
     def close(self) -> None:
         return None
@@ -371,6 +375,104 @@ def test_global_failure_budget_throttles_unique_fake_credentials(tmp_path: Path)
     recovered = harness.controller.handle_candidate(third)
     assert recovered.action_result == "accepted"
     assert len(harness.client.calls) == 2
+
+
+def test_generic_qr_without_binding_publishes_event_without_dispatch(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    generic = GenericQrCandidate(content_hash="1" * 64)
+
+    outcome = harness.controller.handle_generic_qr(generic)
+
+    assert outcome.action_set is None
+    assert outcome.action_result is None
+    assert outcome.suppressed is False
+    assert harness.client.calls == []
+    assert len(harness.publisher.generic_qr_events) == 1
+    event = harness.publisher.generic_qr_events[0]
+    assert event.qr_fingerprint == generic.fingerprint
+    assert event.action_set is None
+    assert event.action_result is None
+    with harness.database.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+
+
+def test_generic_qr_binding_dispatches_once_with_cooldown_and_no_audit(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    notify = harness.store.create_set(
+        name="Generic QR notification",
+        cooldown_seconds=60,
+        automations=["automation.notify_generic_qr"],
+    )
+    harness.store.set_generic_qr_binding(notify.id)
+    generic = GenericQrCandidate(content_hash="2" * 64)
+
+    first = harness.controller.handle_generic_qr(generic)
+    assert first.action_set == "Generic QR notification"
+    assert first.action_result == "accepted"
+    assert harness.client.calls == ["automation.notify_generic_qr"]
+    assert len(harness.publisher.generic_qr_events) == 1
+    event = harness.publisher.generic_qr_events[0]
+    assert event.action_set == "Generic QR notification"
+    assert event.action_result == "accepted"
+    assert harness.engine.list_audit_events() == []
+
+    suppressed = harness.controller.handle_generic_qr(generic)
+    assert suppressed.suppressed is True
+    assert harness.client.calls == ["automation.notify_generic_qr"]
+    assert len(harness.publisher.generic_qr_events) == 1
+
+    harness.clock.value = T0 + timedelta(seconds=60)
+    again = harness.controller.handle_generic_qr(generic)
+    assert again.action_result == "accepted"
+    assert len(harness.client.calls) == 2
+    assert len(harness.publisher.generic_qr_events) == 2
+    with harness.database.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+
+
+def test_generic_qr_notifications_share_global_failure_budget(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, failure_max=1, failure_window=60)
+    notify = harness.store.create_set(
+        name="Generic QR notification",
+        cooldown_seconds=60,
+        automations=["automation.notify_generic_qr"],
+    )
+    harness.store.set_generic_qr_binding(notify.id)
+    first = GenericQrCandidate(content_hash="3" * 64)
+    second = GenericQrCandidate(content_hash="4" * 64)
+
+    accepted = harness.controller.handle_generic_qr(first)
+    assert accepted.action_result == "accepted"
+    throttled = harness.controller.handle_generic_qr(second)
+    assert throttled.action_result == "throttled"
+    assert harness.client.calls == ["automation.notify_generic_qr"]
+    assert harness.publisher.generic_qr_events[-1].action_result == "throttled"
+    with harness.database.connection() as conn:
+        attempt = conn.execute(
+            "SELECT result, detail FROM action_attempts ORDER BY completed_at DESC LIMIT 1"
+        ).fetchone()
+    assert attempt["result"] == "throttled"
+    assert "budget exhausted" in attempt["detail"]
+
+
+def test_dry_run_generic_qr_does_not_dispatch_or_publish(tmp_path: Path) -> None:
+    harness = Harness(
+        tmp_path,
+        settings=Settings(_env_file=None, dry_run=True),
+    )
+    notify = harness.store.create_set(
+        name="Generic QR notification",
+        cooldown_seconds=60,
+        automations=["automation.notify_generic_qr"],
+    )
+    harness.store.set_generic_qr_binding(notify.id)
+    generic = GenericQrCandidate(content_hash="5" * 64)
+
+    outcome = harness.controller.handle_generic_qr(generic)
+
+    assert outcome.action_set is None
+    assert harness.client.calls == []
+    assert harness.publisher.generic_qr_events == []
 
 
 def test_suppressed_and_authorised_scans_do_not_consume_failure_budget(tmp_path: Path) -> None:

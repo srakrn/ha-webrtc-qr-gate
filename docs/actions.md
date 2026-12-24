@@ -35,9 +35,32 @@ The Actions page maps credential denial reasons to an optional enabled action
 set. Supported reasons are `unknown_credential`, `revoked`, `not_yet_valid`,
 `expired`, `usage_limit_reached`, `outside_schedule`, and
 `action_set_unavailable`. System failures such as an unavailable database are
-never routed to actions and fail closed. Unrelated QR content is ignored; a
-failure action only runs for a syntactically valid SchimudtAccess credential
-that cannot be authorised.
+never routed to actions and fail closed. A failure action only runs for a
+syntactically valid SchimudtAccess credential that cannot be authorised.
+
+## Generic QR notification
+
+QR codes that are not syntactically valid SchimudtAccess credentials are reduced
+immediately to a domain-separated SHA-256 fingerprint. The decoded content is
+never stored, published, logged or executed. The worker suppresses repeated
+observations of the same fingerprint while it stays visible, using the same
+`duplicate_suppression_seconds` window as credentials.
+
+The Actions page can bind one enabled action set to **Generic QR notification**.
+When bound, a deduplicated generic QR triggers that action set once using the
+same dispatcher, no-retry semantics and persistent per-fingerprint cooldown as
+failure actions, and consumes the same global failure-action budget. A missing
+or disabled bound set fails closed without dispatching. Generic QR detections
+are not credential attempts: they add no `audit_events` denial row and do not
+change access counters, but action dispatch attempts are recorded in the dispatch
+ledger. Every generic QR event, including when no action set is bound, is
+published as JSON on `<prefix>/event/generic_qr` when MQTT is configured. In
+dry-run mode nothing is dispatched or published; the scanner only logs the
+fingerprint.
+
+Anyone can display a generic QR code, so bind a notification-only automation
+here, never one that can open physical access. Unique generic QR codes are
+bounded by the same global failure-action budget as failure rules.
 
 Anyone can present a valid-looking credential, so the failure binding page
 warns against choosing an automation that can open physical access.

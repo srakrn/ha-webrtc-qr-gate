@@ -24,10 +24,10 @@ from schimudtaccess.credentials import (
     CredentialStoreError,
     DenialReason,
 )
-from schimudtaccess.events import AccessEvent, ActionEvent
+from schimudtaccess.events import AccessEvent, ActionEvent, GenericQrEvent
 from schimudtaccess.publisher import NullPublisher, Publisher
 from schimudtaccess.runtime import RuntimeState
-from schimudtaccess.scanner.detector import CredentialCandidate
+from schimudtaccess.scanner.detector import CredentialCandidate, GenericQrCandidate
 from schimudtaccess.timeutils import ensure_utc, utc_now
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,21 @@ class AccessOutcome:
     authorised: bool
     reason: DenialReason | None
     audit_event_id: int | None
+    action_set: str | None = None
+    action_result: str | None = None
+    suppressed: bool = False
+    dispatch: DispatchReport | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GenericQrOutcome:
+    """Result of one unrelated/generic QR detection.
+
+    Generic QR content is never retained or executed. A configured
+    notification action set may be triggered once under the same cooldown
+    and global failure-action budget as failure actions.
+    """
+
     action_set: str | None = None
     action_result: str | None = None
     suppressed: bool = False
@@ -244,6 +259,89 @@ class AccessController:
             )
         finally:
             self._cooldowns.finish(candidate.token_hash, claim_id)
+
+    def handle_generic_qr(
+        self, candidate: GenericQrCandidate, *, stop_event: threading.Event | None = None
+    ) -> GenericQrOutcome:
+        stopped = stop_event is not None and stop_event.is_set()
+        if stopped:
+            return GenericQrOutcome()
+        now = ensure_utc(self._clock())
+        fingerprint = candidate.fingerprint
+        if self._dry_run:
+            logger.info(
+                "dry-run generic QR detected fingerprint=%s (no notification dispatched)",
+                fingerprint,
+            )
+            return GenericQrOutcome()
+
+        plan = self._generic_qr_plan()
+        report: DispatchReport | None = None
+        if plan is not None:
+            claim_id = self._claim(candidate.content_hash, now, plan)
+            if claim_id is None:
+                logger.info(
+                    "generic QR notification suppressed by cooldown or in-flight claim "
+                    "fingerprint=%s",
+                    fingerprint,
+                )
+                return GenericQrOutcome(suppressed=True)
+            try:
+                report = self._run_failure_dispatch(
+                    plan,
+                    audit_event_id=None,
+                    fingerprint=fingerprint,
+                    now=now,
+                    stopped=stopped,
+                )
+            finally:
+                self._cooldowns.finish(candidate.content_hash, claim_id)
+
+        self._publish_generic_qr_event(timestamp=now, fingerprint=fingerprint, report=report)
+        logger.info(
+            "generic QR detected fingerprint=%s action_result=%s",
+            fingerprint,
+            report.result.value if report is not None else None,
+        )
+        return GenericQrOutcome(
+            action_set=report.action_set if report is not None else None,
+            action_result=report.result.value if report is not None else None,
+            dispatch=report,
+        )
+
+    def _generic_qr_plan(self) -> ActionPlan | None:
+        try:
+            return self._actions.generic_qr_plan()
+        except ActionStoreError:
+            logger.exception("generic QR notification lookup failed; no action dispatched")
+            return None
+
+    def _publish_generic_qr_event(
+        self,
+        *,
+        timestamp: datetime,
+        fingerprint: str,
+        report: DispatchReport | None,
+    ) -> None:
+        event = GenericQrEvent(
+            timestamp=timestamp,
+            qr_fingerprint=fingerprint,
+            action_set=report.action_set if report is not None else None,
+            action_result=report.result.value if report is not None else None,
+            action_results=(
+                tuple(
+                    ActionEvent(attempt.action.id, attempt.result.value, attempt.detail)
+                    for attempt in report.attempts
+                )
+                if report is not None
+                else ()
+            ),
+        )
+        try:
+            self._publisher.publish_generic_qr_event(event)
+            self._publisher.publish_snapshot(self._runtime.snapshot())
+        except Exception as exc:
+            logger.error("generic QR event publish failed: %s", type(exc).__name__)
 
     def _handle_dry_run(self, candidate: CredentialCandidate, now: datetime) -> AccessOutcome:
         fingerprint = candidate.fingerprint

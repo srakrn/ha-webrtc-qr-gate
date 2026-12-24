@@ -22,6 +22,7 @@ from schimudtaccess.scanner.worker import (
     Detector,
     ScannerWorker,
     WorkerStats,
+    dry_run_generic_handler,
     dry_run_handler,
 )
 
@@ -58,7 +59,10 @@ def format_stats(stats: WorkerStats) -> str:
         f"  scan errors: {stats.scan_errors}",
         f"  average scan rate: {stats.average_fps:.2f} FPS",
         f"  average detection time: {stats.average_detection_ms:.2f} ms/frame",
-        f"  unrelated QR codes ignored: {stats.unrelated_qr_ignored}",
+        f"  unrelated QR codes detected: {stats.unrelated_qr_ignored}",
+        f"  generic QR notifications emitted: {stats.generic_qr_emitted}",
+        f"  generic QR duplicates suppressed: {stats.generic_qr_duplicates_suppressed}",
+        f"  generic QR handler errors: {stats.generic_qr_handler_errors}",
         f"  duplicates suppressed: {stats.duplicates_suppressed}",
         f"  credential candidates emitted: {stats.candidates_emitted}",
         f"  handler errors: {stats.handler_errors}",
@@ -117,6 +121,7 @@ def run_cli(
         worker = ScannerWorker(
             settings,
             dry_run_handler(logger),
+            generic_handler=dry_run_generic_handler(logger),
             session_factory=session_factory,
             detector=detector,
         )

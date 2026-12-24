@@ -854,6 +854,7 @@ def test_web_configures_action_sets_failures_and_credential_assignment(tmp_path:
         assert listing.status_code == 200
         assert "Carport entry" in listing.text
         assert "automation.open_carport" in listing.text
+        assert "Generic QR notification" in listing.text
         assert "Failure actions" in listing.text
 
         credential = application.state.credential_engine.create_credential(
@@ -895,6 +896,26 @@ def test_web_configures_action_sets_failures_and_credential_assignment(tmp_path:
         )
         assert cleared.status_code == 303
         assert store.failure_plan(DenialReason.UNKNOWN_CREDENTIAL) is None
+
+        generic_bound = client.post(
+            "/admin/actions/generic-qr",
+            data={"csrf_token": user.csrf_token, "action_set_id": second.id},
+            follow_redirects=False,
+        )
+        assert generic_bound.status_code == 303
+        assert generic_bound.headers["location"] == "/admin/actions?notice=generic_qr_saved"
+        assert store.generic_qr_binding_id() == second.id
+        assert store.generic_qr_plan() is not None
+
+        generic_cleared = client.post(
+            "/admin/actions/generic-qr",
+            data={"csrf_token": user.csrf_token, "action_set_id": ""},
+            follow_redirects=False,
+        )
+        assert generic_cleared.status_code == 303
+        assert generic_cleared.headers["location"] == "/admin/actions?notice=generic_qr_cleared"
+        assert store.generic_qr_binding_id() is None
+        assert store.generic_qr_plan() is None
 
         disabled = client.post(
             f"/admin/actions/{entry.id}",

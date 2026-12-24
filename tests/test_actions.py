@@ -128,6 +128,57 @@ def test_failure_bindings_require_enabled_sets_and_clear(tmp_path: Path) -> None
     assert store.failure_plan(DenialReason.UNKNOWN_CREDENTIAL) is None
 
 
+def test_generic_qr_binding_requires_enabled_set_and_clears(tmp_path: Path) -> None:
+    store, _engine = make_store(tmp_path)
+    entry = store.create_set(name="Entry", cooldown_seconds=30, automations=["automation.a"])
+    notify = store.create_set(
+        name="Notify", cooldown_seconds=60, automations=["automation.notify_generic"]
+    )
+    disabled = store.create_set(
+        name="Disabled", cooldown_seconds=30, automations=["automation.b"], enabled=False
+    )
+    assert store.generic_qr_binding_id() is None
+    assert store.generic_qr_plan() is None
+
+    with pytest.raises(ActionValidationError):
+        store.set_generic_qr_binding(disabled.id)
+    with pytest.raises(ActionValidationError):
+        store.set_generic_qr_binding("missing")
+
+    store.set_generic_qr_binding(notify.id)
+    assert store.generic_qr_binding_id() == notify.id
+    plan = store.generic_qr_plan()
+    assert plan is not None
+    assert plan.name == "Notify"
+    assert [action.automation for action in plan.actions] == ["automation.notify_generic"]
+    assert store.references(notify.id).failure_rule is True
+    with pytest.raises(ActionSetInUseError):
+        store.delete_set(notify.id)
+
+    store.clear_generic_qr_binding()
+    assert store.generic_qr_binding_id() is None
+    assert store.generic_qr_plan() is None
+    store.delete_set(notify.id)
+    assert store.generic_qr_binding_id() is None
+    assert store.references(entry.id).failure_rule is False
+
+
+def test_generic_qr_binding_fails_closed_when_set_is_disabled(tmp_path: Path) -> None:
+    store, _engine = make_store(tmp_path)
+    notify = store.create_set(
+        name="Notify", cooldown_seconds=60, automations=["automation.notify_generic"]
+    )
+    store.set_generic_qr_binding(notify.id)
+    store.update_set(
+        notify.id,
+        name=notify.name,
+        cooldown_seconds=notify.cooldown_seconds,
+        automations=list(notify.automations),
+        enabled=False,
+    )
+    assert store.generic_qr_plan() is None
+
+
 def test_disabling_failure_set_stops_failure_actions(tmp_path: Path) -> None:
     store, _engine = make_store(tmp_path)
     entry = store.create_set(name="Entry", cooldown_seconds=30, automations=["automation.a"])

@@ -33,3 +33,4 @@ This directory contains the project's Architecture Decision Records (ADRs) in th
 | [0020](0020-bundle-google-sans-font.md) | Bundle Google Sans for visitor pass PNG rendering | Accepted |
 | [0021](0021-post-attachment-downloads.md) | Serve issued QR/pass downloads as HTTP attachment responses | Accepted |
 | [0021](0021-admin-home-assistant-tests.md) | Admin tests for Home Assistant connection and saved actions | Accepted |
+| [0022](0022-generic-qr-notifications.md) | Deduplicated generic QR notifications via configured actions and MQTT | Accepted |

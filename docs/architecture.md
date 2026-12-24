@@ -109,19 +109,22 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   downscale and inversion tried). It accepts legacy
   `schimudtaccess:v1:<32-128 token chars>` and compact
   `sa:v2:<22-128 token chars>` payloads (ADR 0006/0010). Decoded text is
-  never navigated to or executed; unrelated QR content is counted and ignored.
+  never navigated to or executed. Unrelated QR content is counted and reduced
+  to a domain-separated SHA-256 fingerprint for deduplicated generic QR
+  notification (ADR 0022); the decoded payload is not retained or published.
 - Parsing immediately hashes the token with SHA-256. `CredentialCandidate`
   carries only `token_hash`; logs use its 12-character fingerprint. Raw tokens
   are not logged, stored, or passed to the handler.
 - `DuplicateSuppressor` emits a token hash once on first appearance and keeps
   suppressing it while visible (brief missed frames are tolerated). It re-arms
   only after scanned frames show absence for `duplicate_suppression_seconds`.
+  Generic QR fingerprints use a separate suppressor with the same window.
   Stream interruptions reset any incomplete absence window.
 - Worker statistics (`WorkerStats`) count frames received/scanned, bounded
-  buffer drops, stale drops, unrelated QR codes, duplicates suppressed,
-  candidates emitted, scan FPS, detector time, reconnects and handler errors.
-  The CLI prints these with self/child CPU and max RSS figures; no sensitive
-  values are included.
+  buffer drops, stale drops, unrelated QR codes, generic QR emissions and
+  duplicates, duplicates suppressed, candidates emitted, scan FPS, detector
+  time, reconnects and handler errors. The CLI prints these with self/child
+  CPU and max RSS figures; no sensitive values are included.
 
 ## Credential engine (Phase 2)
 
@@ -184,9 +187,12 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   dispatches the pinned action plan and records each result. Known denials can
   dispatch a configured failure action set under the same cooldown mechanism,
   subject to a persistent global budget on failure-action invocations.
-  Missing action sets fail closed without consuming usage. Dry-run and
-  suppressed scans dispatch nothing; suppressed scans also consume no use and
-  add no denial audit row.
+  Deduplicated generic QR detections publish a structured event and may
+  dispatch an optionally bound notification action set under a per-fingerprint
+  cooldown and the same global failure-action budget; they create no credential
+  audit row and never retain or execute payload content. Missing action sets
+  fail closed without consuming usage. Dry-run and suppressed scans dispatch
+  nothing; suppressed scans also consume no use and add no denial audit row.
 - `ActionDispatcher` records the dispatch intent before invoking anything, then
   calls each automation once in order. Rejection or an ambiguous result stops
   the remaining actions, which are recorded as skipped. There is no retry,
@@ -216,8 +222,10 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   topic `<prefix>/scanner/enabled/set` (ON/OFF) toggles the supervisor.
 - Structured JSON events are published on `<prefix>/event/access` with audit
   event ID, timestamp, credential ID/name, authorisation result, denial reason,
-  action set, overall action result and per-action attempts. Raw
-  tokens/payloads are never published.
+  action set, overall action result and per-action attempts. Deduplicated
+  generic QR detections publish JSON on `<prefix>/event/generic_qr` with only a
+  non-reversible QR fingerprint, timestamp and optional action set/result and
+  attempts. Raw tokens and decoded QR payloads are never published.
 
 ## Administration UI and authentication (Phase 4)
 

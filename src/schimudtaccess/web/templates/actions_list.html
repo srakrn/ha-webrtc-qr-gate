@@ -72,6 +72,22 @@
 </section>
 
 <section class="panel">
+  <h2>Generic QR notification</h2>
+  <p class="help">Runs when a QR code is not a valid SchimudtAccess credential. Generic QR content is never stored, published or executed; only a non-reversible fingerprint is used for duplicate suppression. Anyone can display a generic QR, so bind a notification-only automation here—never one that can open physical access. Invocations use the same persistent global failure-action budget below.</p>
+  <form method="post" action="/admin/actions/generic-qr" class="form-row">
+    <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+    <label for="generic-qr-action">Notification action set</label>
+    <select id="generic-qr-action" name="action_set_id">
+      <option value="">No notification</option>
+      {% for item in enabled_action_sets %}
+      <option value="{{ item.id }}" {% if generic_qr_binding_id == item.id %}selected{% endif %}>{{ item.name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="small">Save</button>
+  </form>
+</section>
+
+<section class="panel">
   <h2>Failure actions</h2>
   <p class="help">These actions run when a valid-looking SchimudtAccess credential is denied. Anyone can present such a credential, so do <strong>not</strong> bind an automation that can open physical access here. Excess attempts beyond the budget below are recorded as throttled without calling Home Assistant.</p>
   {% for reason in failure_reasons %}
@@ -92,7 +108,7 @@
 
 <section class="panel">
   <h2>Failure-action budget</h2>
-  <p class="help">Global limit across all credentials and failure rules. A dispatch is charged for every automation it would trigger. Changes apply to the next failure attempt and do not reset the current budget window.</p>
+  <p class="help">Global limit across all credentials, failure rules and generic QR notifications. A dispatch is charged for every automation it would trigger. Changes apply to the next attempt and do not reset the current budget window.</p>
   <form method="post" action="/admin/actions/dispatch-policy" class="form-row">
     <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
     <label for="max_invocations">Maximum automation invocations</label>

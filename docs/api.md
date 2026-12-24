@@ -45,7 +45,7 @@ is served. Unauthenticated GETs redirect to login; unauthenticated POSTs return
 | POST | `/admin/credentials/{id}/download` | Download QR PNG/SVG or visitor pass PNG/HTML as an attachment (CSRF) |
 | POST | `/admin/credentials/{id}/expiry` | Update credential expiry (CSRF) |
 | POST | `/admin/credentials/{id}/action-set` | Assign action set (CSRF) |
-| GET | `/admin/actions` | Manage action sets, failure actions, failure-action budget and Home Assistant connection tests |
+| GET | `/admin/actions` | Manage action sets, generic QR notification, failure actions, failure-action budget and Home Assistant connection tests |
 | GET/POST | `/admin/actions/new` | Create action set (CSRF) |
 | GET/POST | `/admin/actions/{id}` | View/edit/delete action set (CSRF for mutations) |
 | POST | `/admin/actions/test-connection` | Read-only Home Assistant connection test (CSRF) |

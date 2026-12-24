@@ -14,7 +14,12 @@ import numpy as np
 from schimudtaccess.config import Settings
 from schimudtaccess.scanner.buffer import FrameBuffer
 from schimudtaccess.scanner.dedup import DuplicateSuppressor
-from schimudtaccess.scanner.detector import CredentialCandidate, FrameDetections, QrDetector
+from schimudtaccess.scanner.detector import (
+    CredentialCandidate,
+    FrameDetections,
+    GenericQrCandidate,
+    QrDetector,
+)
 from schimudtaccess.scanner.ffmpeg import (
     SessionFactory,
     default_session_factory,
@@ -38,6 +43,7 @@ class WorkerObserver(Protocol):
 
 
 CandidateHandler = Callable[[CredentialCandidate], None]
+GenericQrHandler = Callable[[GenericQrCandidate], None]
 
 
 @dataclass
@@ -52,6 +58,9 @@ class WorkerStats:
     frames_scanned: int = 0
     scan_errors: int = 0
     unrelated_qr_ignored: int = 0
+    generic_qr_emitted: int = 0
+    generic_qr_duplicates_suppressed: int = 0
+    generic_qr_handler_errors: int = 0
     duplicates_suppressed: int = 0
     candidates_emitted: int = 0
     handler_errors: int = 0
@@ -85,6 +94,7 @@ class ScannerWorker:
         settings: Settings,
         handler: CandidateHandler,
         *,
+        generic_handler: GenericQrHandler | None = None,
         session_factory: SessionFactory = default_session_factory,
         detector: Detector | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -94,11 +104,17 @@ class ScannerWorker:
             raise ValueError("SCHIMUDTACCESS_RTSP_URL is required to run the scanner")
         self._settings = settings
         self._handler = handler
+        self._generic_handler = generic_handler
         self._session_factory = session_factory
         self._detector = detector or QrDetector()
         self._clock = clock
         self._observer = observer
         self._suppressor = DuplicateSuppressor(settings.duplicate_suppression_seconds)
+        self._generic_suppressor = DuplicateSuppressor(settings.duplicate_suppression_seconds)
+
+    def _interrupt_observations(self) -> None:
+        self._suppressor.interrupt_observations()
+        self._generic_suppressor.interrupt_observations()
 
     def _notify(self, method: str) -> None:
         observer = self._observer
@@ -169,14 +185,14 @@ class ScannerWorker:
                             now = clock()
                             if now - frame.received_at > settings.stale_frame_seconds:
                                 stats.frames_dropped_stale += 1
-                                self._suppressor.interrupt_observations()
+                                self._interrupt_observations()
                                 continue
 
                             if (
                                 last_frame_at is not None
                                 and now - last_frame_at > max_observation_gap
                             ):
-                                self._suppressor.interrupt_observations()
+                                self._interrupt_observations()
                             last_frame_at = now
                             stats.last_frame_at = now
                             frames_this_session += 1
@@ -184,7 +200,7 @@ class ScannerWorker:
                             self._notify("record_worker_frame")
                             self._scan_frame(frame.image, now, stats)
                 finally:
-                    self._suppressor.interrupt_observations()
+                    self._interrupt_observations()
                     session.close()
                     self._notify("record_worker_session_ended")
                     summary = session.exit_summary() if session_started_ok else ""
@@ -225,7 +241,7 @@ class ScannerWorker:
             detections = self._detector.detect(image)
         except Exception as exc:
             stats.scan_errors += 1
-            self._suppressor.interrupt_observations()
+            self._interrupt_observations()
             logger.warning("QR detection failed: %s", type(exc).__name__)
             return
         stats.detection_seconds += time.perf_counter() - start
@@ -246,6 +262,22 @@ class ScannerWorker:
                 stats.candidates_emitted += 1
                 stats.last_candidate_at = now
                 self._notify("record_worker_candidate")
+
+        generic_by_hash = {qr.content_hash: qr for qr in detections.generic_qrs}
+        generic_visible = tuple(generic_by_hash.keys())
+        emitted_generic = self._generic_suppressor.filter(now, generic_visible)
+        stats.generic_qr_duplicates_suppressed += len(generic_visible) - len(emitted_generic)
+        if self._generic_handler is None:
+            return
+        for content_hash in emitted_generic:
+            generic = generic_by_hash[content_hash]
+            try:
+                self._generic_handler(generic)
+            except Exception:
+                stats.generic_qr_handler_errors += 1
+                logger.exception("generic QR handler failed")
+            else:
+                stats.generic_qr_emitted += 1
 
     def _poll_timeout(self, now: float, deadline: float | None) -> float:
         timeout = 0.1
@@ -283,6 +315,18 @@ def dry_run_handler(logger: logging.Logger) -> CandidateHandler:
     def handle(candidate: CredentialCandidate) -> None:
         logger.info(
             "credential candidate detected fingerprint=%s (dry-run: no gate action)",
+            candidate.fingerprint,
+        )
+
+    return handle
+
+
+def dry_run_generic_handler(logger: logging.Logger) -> GenericQrHandler:
+    """Log an unrelated QR fingerprint without dispatching any notification."""
+
+    def handle(candidate: GenericQrCandidate) -> None:
+        logger.info(
+            "generic QR detected fingerprint=%s (dry-run: no notification dispatched)",
             candidate.fingerprint,
         )
 

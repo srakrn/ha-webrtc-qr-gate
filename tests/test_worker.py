@@ -9,7 +9,12 @@ import pytest
 
 from schimudtaccess.config import Settings
 from schimudtaccess.scanner.buffer import FrameBuffer
-from schimudtaccess.scanner.detector import CredentialCandidate, FrameDetections, token_hash
+from schimudtaccess.scanner.detector import (
+    CredentialCandidate,
+    FrameDetections,
+    GenericQrCandidate,
+    token_hash,
+)
 from schimudtaccess.scanner.ffmpeg import StreamSession
 from schimudtaccess.scanner.worker import ScannerWorker, WorkerStats
 
@@ -118,6 +123,8 @@ def run_single_session(
     frames: list[int],
     *,
     sink: Callable[[CredentialCandidate], None] | None = None,
+    generic_sink: Callable[[GenericQrCandidate], None] | None = None,
+    generic_emitted: list[str] | None = None,
     settings: Settings | None = None,
     observer: object | None = None,
 ) -> tuple[WorkerStats, list[str]]:
@@ -131,6 +138,12 @@ def run_single_session(
             sink(candidate)
         emitted.append(candidate.token_hash)
 
+    def generic_handler(generic: GenericQrCandidate) -> None:
+        if generic_sink is not None:
+            generic_sink(generic)
+        if generic_emitted is not None:
+            generic_emitted.append(generic.content_hash)
+
     def factory(_settings: Settings, buffer: FrameBuffer) -> StreamSession:
         return FakeSession(
             buffer,
@@ -142,6 +155,7 @@ def run_single_session(
     worker = ScannerWorker(
         settings,
         handler,
+        generic_handler=generic_handler,
         session_factory=factory,
         detector=IndexedDetector(detections),
         observer=observer,  # type: ignore[arg-type]
@@ -167,6 +181,42 @@ def test_worker_detects_candidates_and_suppresses_duplicates() -> None:
     assert stats.candidates_emitted == 2
     assert stats.duplicates_suppressed == 1
     assert stats.unrelated_qr_ignored == 2
+
+
+def test_worker_deduplicates_generic_qr_notifications() -> None:
+    generic = GenericQrCandidate(content_hash="a" * 64)
+    detections = {
+        0: FrameDetections((), 1, (generic,)),
+        1: FrameDetections((), 1, (generic,)),
+        2: FrameDetections((), 0),
+    }
+    emitted_generic: list[str] = []
+
+    stats, emitted = run_single_session(detections, [0, 1, 2], generic_emitted=emitted_generic)
+
+    assert emitted == []
+    assert emitted_generic == [generic.content_hash]
+    assert stats.unrelated_qr_ignored == 2
+    assert stats.generic_qr_emitted == 1
+    assert stats.generic_qr_duplicates_suppressed == 1
+    assert stats.generic_qr_handler_errors == 0
+    assert stats.candidates_emitted == 0
+
+
+def test_worker_generic_qr_handler_error_is_counted_and_does_not_crash() -> None:
+    def failing_generic_handler(candidate: GenericQrCandidate) -> None:
+        raise RuntimeError("notification failed")
+
+    generic = GenericQrCandidate(content_hash="b" * 64)
+    stats, emitted = run_single_session(
+        {0: FrameDetections((), 1, (generic,))},
+        [0],
+        generic_sink=failing_generic_handler,
+    )
+
+    assert emitted == []
+    assert stats.generic_qr_handler_errors == 1
+    assert stats.generic_qr_emitted == 0
 
 
 @pytest.mark.parametrize("same_code", [False, True])

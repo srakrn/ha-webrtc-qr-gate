@@ -47,3 +47,23 @@ class AccessEvent:
             "action_result": self.action_result,
             "action_results": [result.to_dict() for result in self.action_results],
         }
+
+
+@dataclass(frozen=True, slots=True)
+class GenericQrEvent:
+    """A non-credential QR detection reported without its decoded content."""
+
+    timestamp: datetime
+    qr_fingerprint: str
+    action_set: str | None = None
+    action_result: str | None = None
+    action_results: tuple[ActionEvent, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "timestamp": format_timestamp(self.timestamp),
+            "qr_fingerprint": self.qr_fingerprint,
+            "action_set": self.action_set,
+            "action_result": self.action_result,
+            "action_results": [result.to_dict() for result in self.action_results],
+        }

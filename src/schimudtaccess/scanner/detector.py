@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,10 +27,14 @@ __all__ = [
     "PAYLOAD_PREFIX",
     "CredentialCandidate",
     "FrameDetections",
+    "GenericQrCandidate",
     "QrDetector",
+    "generic_qr_hash",
     "parse_credential_payload",
     "token_hash",
 ]
+
+_GENERIC_QR_HASH_DOMAIN = b"schimudtaccess:generic-qr:v1:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,9 +54,30 @@ class CredentialCandidate:
 
 
 @dataclass(frozen=True, slots=True)
+class GenericQrCandidate:
+    """An unrelated QR code reduced to a non-reversible, domain-separated hash.
+
+    The decoded payload is never retained, logged, published or executed.
+    """
+
+    content_hash: str
+
+    @property
+    def fingerprint(self) -> str:
+        """Short non-reversible prefix suitable for logs, events and claims."""
+        return self.content_hash[:12]
+
+
+@dataclass(frozen=True, slots=True)
 class FrameDetections:
     candidates: tuple[CredentialCandidate, ...]
     unrelated_qr_count: int
+    generic_qrs: tuple[GenericQrCandidate, ...] = ()
+
+
+def generic_qr_hash(text: str) -> str:
+    """Hash unrelated QR content without exposing the decoded payload."""
+    return hashlib.sha256(_GENERIC_QR_HASH_DOMAIN + text.encode("utf-8")).hexdigest()
 
 
 def parse_credential_payload(text: str) -> CredentialCandidate | None:
@@ -89,6 +115,7 @@ class QrDetector:
             try_invert=True,
         )
         candidates: dict[str, CredentialCandidate] = {}
+        generic: dict[str, GenericQrCandidate] = {}
         unrelated = 0
         for barcode in found:
             if barcode.format != zxingcpp.BarcodeFormat.QRCode:
@@ -97,9 +124,12 @@ class QrDetector:
             candidate = parse_credential_payload(barcode.text)
             if candidate is None:
                 unrelated += 1
+                content_hash = generic_qr_hash(barcode.text)
+                generic.setdefault(content_hash, GenericQrCandidate(content_hash))
                 continue
             candidates.setdefault(candidate.token_hash, candidate)
         return FrameDetections(
             candidates=tuple(candidates.values()),
             unrelated_qr_count=unrelated,
+            generic_qrs=tuple(generic.values()),
         )

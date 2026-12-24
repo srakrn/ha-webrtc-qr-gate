@@ -493,6 +493,33 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        9,
+        "generic_qr_notification_binding",
+        (
+            """
+            CREATE TABLE failure_bindings_v2 (
+                reason TEXT PRIMARY KEY CHECK (
+                    reason IN (
+                        'unknown_credential',
+                        'revoked',
+                        'not_yet_valid',
+                        'expired',
+                        'usage_limit_reached',
+                        'outside_schedule',
+                        'action_set_unavailable',
+                        'generic_qr'
+                    )
+                ),
+                action_set_id TEXT NOT NULL REFERENCES action_sets(id) ON DELETE RESTRICT
+            )
+            """,
+            "INSERT INTO failure_bindings_v2 (reason, action_set_id) "
+            "SELECT reason, action_set_id FROM failure_bindings",
+            "DROP TABLE failure_bindings",
+            "ALTER TABLE failure_bindings_v2 RENAME TO failure_bindings",
+        ),
+    ),
 )
 
 

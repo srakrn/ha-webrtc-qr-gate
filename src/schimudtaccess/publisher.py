@@ -14,7 +14,7 @@ from paho.mqtt.enums import CallbackAPIVersion
 
 from schimudtaccess import __version__
 from schimudtaccess.config import Settings
-from schimudtaccess.events import AccessEvent
+from schimudtaccess.events import AccessEvent, GenericQrEvent
 from schimudtaccess.runtime import RuntimeSnapshot
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,8 @@ class Publisher(Protocol):
 
     def publish_access_event(self, event: AccessEvent) -> None: ...
 
+    def publish_generic_qr_event(self, event: GenericQrEvent) -> None: ...
+
     def close(self) -> None: ...
 
 
@@ -36,6 +38,9 @@ class NullPublisher:
         return None
 
     def publish_access_event(self, event: AccessEvent) -> None:
+        return None
+
+    def publish_generic_qr_event(self, event: GenericQrEvent) -> None:
         return None
 
     def close(self) -> None:
@@ -231,6 +236,10 @@ def access_event_payload(event: AccessEvent) -> str:
     return json.dumps(event.to_dict(), sort_keys=True, separators=(",", ":"))
 
 
+def generic_qr_event_payload(event: GenericQrEvent) -> str:
+    return json.dumps(event.to_dict(), sort_keys=True, separators=(",", ":"))
+
+
 class MqttPublisher:
     """Paho MQTT publisher exposing discovery entities and structured events."""
 
@@ -246,6 +255,7 @@ class MqttPublisher:
         self._discovery_prefix = settings.mqtt_discovery_prefix
         self._availability_topic = f"{self._topic_prefix}/availability"
         self._event_topic = f"{self._topic_prefix}/event/access"
+        self._generic_qr_event_topic = f"{self._topic_prefix}/event/generic_qr"
         self._command_topic = f"{self._topic_prefix}/scanner/enabled/set"
         self._on_scanner_command = on_scanner_command
         self._owns_client = client is None
@@ -383,6 +393,15 @@ class MqttPublisher:
     def publish_access_event(self, event: AccessEvent) -> None:
         if self._is_connected():
             self._publish_raw(self._event_topic, access_event_payload(event), qos=1, retain=False)
+
+    def publish_generic_qr_event(self, event: GenericQrEvent) -> None:
+        if self._is_connected():
+            self._publish_raw(
+                self._generic_qr_event_topic,
+                generic_qr_event_payload(event),
+                qos=1,
+                retain=False,
+            )
 
     def _is_connected(self) -> bool:
         is_connected = getattr(self._client, "is_connected", None)
