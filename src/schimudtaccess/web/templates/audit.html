@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Audit log — SchimudtACCESS{% endblock %}
+{% block content %}
+<h1>Audit log</h1>
+<section class="card">
+  <form method="get" action="/admin/audit" class="actions">
+    <label for="credential_id" style="margin:0;">Credential</label>
+    <select id="credential_id" name="credential_id" style="width:auto; min-width:14rem;">
+      <option value="">All credentials</option>
+      {% for credential in credentials %}
+      <option value="{{ credential.id }}" {% if selected_credential_id == credential.id %}selected{% endif %}>{{ credential.name }}</option>
+      {% endfor %}
+    </select>
+    <label for="limit" style="margin:0;">Limit</label>
+    <input id="limit" name="limit" type="number" min="1" max="500" value="{{ limit }}" style="width:6rem;">
+    <button type="submit">Filter</button>
+  </form>
+</section>
+<section class="card">
+  {% if events %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Time</th>
+          <th>Credential</th>
+          <th>Access point</th>
+          <th>Result</th>
+          <th>Denial reason</th>
+          <th>Gate command</th>
+          <th>Gate confirmed</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for event in events %}
+        <tr>
+          <td>{{ event.id }}</td>
+          <td>{{ event.timestamp | localtime(timezone_name) }}</td>
+          <td>
+            {% if event.credential_id %}
+              <a href="/admin/credentials/{{ event.credential_id }}">{{ credential_names.get(event.credential_id, event.credential_id) }}</a>
+              <br><span class="muted mono">{{ event.credential_fingerprint }}</span>
+            {% else %}
+              <span class="muted">unknown<br>{{ event.credential_fingerprint }}</span>
+            {% endif %}
+          </td>
+          <td>{{ event.access_point }}</td>
+          <td>{% if event.authorised %}<span class="badge">Authorised</span>{% else %}<span class="badge bad">Denied</span>{% endif %}</td>
+          <td>{{ event.denial_reason.value if event.denial_reason else "—" }}</td>
+          <td>{{ event.gate_command_result or "—" }}</td>
+          <td>{{ event.gate_confirmed_at | localtime(timezone_name) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <p class="muted">No audit events match the filter.</p>
+  {% endif %}
+</section>
+{% endblock %}

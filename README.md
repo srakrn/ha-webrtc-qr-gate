@@ -7,10 +7,16 @@ camera stream, recognises QR credentials, validates them against a local credent
 store and requests gate opening through Home Assistant — with no extra physical
 hardware and no cloud services.
 
-> **Status: Phase 0 — Discovery and feasibility.**
-> The repository is bootstrapped, but no system has been validated against the real
-> camera, go2rtc, Home Assistant or identity provider yet. Physical gate actuation
-> must not be enabled without explicit approval. See [ROADMAP.md](ROADMAP.md).
+> **Status: Phases 3 & 4 — Access flow, Home Assistant/MQTT and admin UI.**
+> The scanner worker feeds an access controller that validates credentials
+> atomically, checks gate safety state, issues explicit open-only Home Assistant
+> commands (mock controller by default) and records submission separately from
+> confirmed opening. MQTT discovery/events and a server-rendered admin UI with
+> OIDC authentication cover dashboard, credentials, visitor passes and audit
+> logs. The default remains dry-run, physical gate actuation is unapproved,
+> optical validation remains unverified and the real OIDC/MQTT configuration
+> still requires approval. See [ROADMAP.md](ROADMAP.md) and
+> [DECISIONS/](DECISIONS/README.md).
 
 ## How it works
 
@@ -32,6 +38,14 @@ requirements, phases and definition of done live in [ROADMAP.md](ROADMAP.md).
 ├── docs/                  # Architecture, security, API, operations docs
 │   └── discovery/         # Phase 0 findings (go2rtc, Home Assistant, camera tests)
 ├── src/schimudtaccess/    # Python package (modular monolith)
+│   ├── scanner/           # Phase 1 scanner worker, detector and CLI
+│   ├── credentials/       # Phase 2 credential engine, tokens and audit types
+│   ├── access.py          # Phase 3 access controller and gate command flow
+│   ├── gate.py            # Mock / Home Assistant / fail-closed gate adapters
+│   ├── publisher.py       # Phase 3 MQTT discovery, state and events
+│   ├── auth.py            # Phase 4 OIDC login, sessions and CSRF
+│   ├── web/               # Phase 4 admin routes and Jinja2 templates
+│   └── db.py              # SQLite schema, migrations and connections
 ├── tests/                 # Automated test suite
 ├── pyproject.toml         # Project metadata, dependencies, tooling config
 ├── Makefile               # Common development commands
@@ -52,14 +66,23 @@ Prerequisites:
 uv sync                      # create .venv, install dependencies and generate uv.lock
 cp .env.example .env         # local configuration; never commit .env
 make run                     # start the admin service with reload on :8000
+make scan                    # dry-run scanner worker
+make benchmark               # 60 s dry-run scanner with JSON stats
 make check                   # lint + format check + type check + tests
 ```
 
 Commit `uv.lock` after the first `uv sync` so builds and CI are reproducible.
 
-Individual tasks are available through `make`: `install`, `test`, `lint`, `format`,
-`typecheck`, `run`, `check`. Under the hood they call `uv run …`, e.g.
-`uv run pytest`.
+Individual tasks are available through `make`: `install`, `run`, `scan`,
+`benchmark`, `test`, `lint`, `format`, `typecheck`, `check`. Under the hood they
+call `uv run …`, e.g. `uv run pytest` or
+`uv run python -m schimudtaccess.scanner --duration 60 --json`.
+
+The scanner requires `SCHIMUDTACCESS_RTSP_URL` to point at the go2rtc RTSP
+stream (never the camera directly) and `SCHIMUDTACCESS_DRY_RUN=true`. It prints
+only hashed token fingerprints and never logs raw QR payloads. See
+[docs/architecture.md](docs/architecture.md) and
+[docs/benchmarks.md](docs/benchmarks.md).
 
 Verify the running service:
 
@@ -71,9 +94,15 @@ curl http://127.0.0.1:8000/healthz   # {"status":"ok"}
 
 All configuration is supplied through environment variables (see `.env.example`
 for the documented set of `SCHIMUDTACCESS_*` variables). Defaults are safe:
-dry-run mode is on, and the administration service binds to localhost in
-development. Entity IDs, RTSP URLs and credentials must come from Phase 0
-discovery of the real infrastructure — do not invent them.
+dry-run mode is on, the gate controller is `mock`, the scanner is disabled,
+MQTT is off until a host is configured, and the admin UI fails closed until
+OIDC/session settings are supplied. Entity IDs, RTSP URLs, OIDC client values
+and credentials must come from real infrastructure — do not invent them.
+
+The admin interface is served by `make run` at `http://127.0.0.1:8000/admin`
+(once OIDC is configured). See [docs/api.md](docs/api.md),
+[docs/architecture.md](docs/architecture.md) and
+[docs/home-assistant.md](docs/home-assistant.md).
 
 ## Container deployment
 
@@ -94,8 +123,19 @@ SchimudtACCESS is a physical security system, not a convenience automation.
   copy or share a code can present it. Treat issued QR images accordingly.
 - Credential tokens are stored only as hashes; raw tokens must never appear in
   logs, the database, MQTT or API responses after creation.
+- Credential redemption is atomic and audit-logged; database migrations run on
+  service startup. Audit retention is configurable via
+  `SCHIMUDTACCESS_AUDIT_RETENTION_DAYS`.
 - Keep `.env`, the SQLite database and backups out of version control.
-- Gate actuation is disabled by default (`SCHIMUDTACCESS_DRY_RUN=true`).
+- Gate actuation is disabled by default (`SCHIMUDTACCESS_DRY_RUN=true` plus
+  `SCHIMUDTACCESS_GATE_CONTROLLER=mock`). Home Assistant actuation requires
+  explicit configuration and approval; the adapter only issues explicit open
+  commands, never closes, retries or queues commands.
+- The admin UI requires OIDC login and admin-group membership, uses CSRF
+  protection and signed `HttpOnly` cookies, and fails closed when unconfigured.
+- QR credentials accept the compact `sa:v2:<token>` envelope for new
+  credentials and legacy `schimudtaccess:v1:<token>` codes (ADR 0006/0010); the
+  scanner ignores unrelated QR codes and never executes decoded content.
 
 ## Documentation
 

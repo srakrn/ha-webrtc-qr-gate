@@ -15,3 +15,9 @@ This directory contains the project's Architecture Decision Records (ADRs) in th
 | [0002](0002-defer-optical-validation-for-v0.md) | Defer optical validation for v0 | Accepted |
 | [0003](0003-use-d235-sd-stream-for-v0.md) | Use the existing D235 SD stream for v0 | Accepted |
 | [0004](0004-use-carport-gate-cover-for-gate-control.md) | Use cover.carport_gate for gate commands and state | Accepted |
+| [0005](0005-phase-1-scanner-pipeline.md) | Phase 1 scanner uses FFmpeg raw frames, ZXing-C++ and dry-run only | Accepted |
+| [0006](0006-v1-credential-payload-envelope.md) | v1 QR credential payload envelope | Accepted |
+| [0007](0007-phase-2-credential-engine.md) | Phase 2 credential engine: SQLite, atomic redemption and audit log | Accepted |
+| [0008](0008-phase-3-gate-control-and-mqtt.md) | Phase 3 gate control, access flow and MQTT integration | Accepted |
+| [0009](0009-phase-4-admin-ui-oidc.md) | Phase 4 server-rendered admin UI and OIDC authentication | Accepted |
+| [0010](0010-compact-v2-qr-payload.md) | Compact v2 QR payload and lower-density QR rendering | Accepted |

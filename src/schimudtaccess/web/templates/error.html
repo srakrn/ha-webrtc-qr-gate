@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ status_code }} — SchimudtACCESS{% endblock %}
+{% block content %}
+<div class="card form-narrow">
+  <h1>{{ title }}</h1>
+  <p>{{ detail }}</p>
+  <p><a href="/admin">Return to dashboard</a></p>
+</div>
+{% endblock %}

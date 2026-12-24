@@ -11,11 +11,38 @@ Read this file, [ROADMAP.md](ROADMAP.md) and the current phase before changing c
 
 ## Current state and phase gate
 
-- The project is in **Phase 0: Discovery and feasibility**. The repo is bootstrapped
-  with a runnable placeholder service (`/healthz` only).
-- Do **not** proceed with full system development until optical feasibility has been
-  validated on the actual camera in daylight and at night.
-- Phase 0 findings belong in `docs/discovery/`; never guess infrastructure details.
+- The project has **Phases 3 and 4 implemented**: gate control/access flow/MQTT
+  (ADR 0008) and the server-rendered admin UI with OIDC authentication
+  (ADR 0009). Phase 0 discovery is in `docs/discovery/`; ADR 0002 waived optical
+  validation for v0 on the assumption QR recognition works, but the assumption
+  is still unverified.
+- The scanner worker consumes go2rtc RTSP only, decodes QR codes with
+  ZXing-C++, suppresses duplicate scans, reconnects, and accepts legacy
+  `schimudtaccess:v1:<token>` and compact `sa:v2:<token>` payloads (see
+  ADR 0005/0006/0010). It defaults to `dry_run=true`; no physical gate
+  actuation is approved. `gate_controller` defaults to `mock`; selecting
+  `home_assistant` with `dry_run=false` is an explicit physical-integration
+  opt-in requiring approval.
+- The credential engine (`schimudtaccess.credentials` and `schimudtaccess.db`)
+  provides SQLite migrations, secure token issuance (hashes only), credential
+  types and validation, expiry/revocation/usage limits, recurring windows,
+  atomic redemption and audit logging (ADR 0007).
+- The gateway/access flow (`schimudtaccess.access`, `gate`, `publisher`,
+  `runtime`, `supervisor`) checks gate state, reserves usage atomically, issues
+  explicit open-only HA commands without retries, records command/confirmation
+  outcomes separately, publishes MQTT discovery/state/events, and tracks live
+  scanner status. MQTT is disabled until `SCHIMUDTACCESS_MQTT_HOST` is set.
+- The admin UI (`schimudtaccess.web`, `auth`) serves dashboard, credential
+  management, one-time QR/visitor passes and audit log under `/admin`, guarded
+  by OIDC + admin group + CSRF. Admin routes fail closed (503) until a real
+  OIDC client, redirect URI, admin group and session secret are configured.
+- Do **not** enable physical gate actuation without explicit approval. Optical
+  feasibility with printed cards and phone displays in daylight and at night
+  must be demonstrated and approved before relying on recognition physically.
+- Phase 1 dry-run findings and measurements belong in `docs/benchmarks.md` and
+  `docs/architecture.md`; never invent infrastructure details. Phase 5
+  hardening (security review, rate limiting, failure/soak tests, recovery
+  runbook, physical actuation approval) remains pending.
 
 ## Non-negotiable safety rules
 
@@ -61,6 +88,8 @@ make format                  # ruff check --fix + ruff format
 make typecheck               # mypy (strict on src/)
 make check                   # lint + typecheck + test
 make run                     # uvicorn schimudtaccess.main:app --reload
+make scan                    # dry-run scanner worker (python -m schimudtaccess.scanner)
+make benchmark               # 60 s dry-run with JSON stats and resource usage
 docker compose up --build    # container smoke test
 ```
 

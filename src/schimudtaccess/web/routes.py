@@ -1,0 +1,576 @@
+"""Server-rendered administration UI and OIDC routes."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from http import HTTPStatus
+from pathlib import Path
+from typing import Annotated, Any, cast
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from schimudtaccess.auth import (
+    AuthenticationError,
+    AuthNotConfiguredError,
+    AuthService,
+    NotAuthorisedError,
+    SessionUser,
+    safe_next_path,
+)
+from schimudtaccess.config import Settings
+from schimudtaccess.credentials import (
+    CredentialNotFoundError,
+    CredentialStoreError,
+    CredentialType,
+    CredentialValidationError,
+)
+from schimudtaccess.gate import GateController
+from schimudtaccess.passes import html_data_uri, qr_data_uri, qr_svg_data_uri, qr_svg_text
+from schimudtaccess.runtime import RuntimeState, system_resources
+from schimudtaccess.supervisor import ScannerSupervisor
+from schimudtaccess.web.forms import (
+    parse_access_points,
+    parse_local_datetime,
+    parse_recurring_windows,
+)
+
+logger = logging.getLogger(__name__)
+
+templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+
+
+def _localtime_filter(value: object, timezone_name: str) -> str:
+    if value is None:
+        return "—"
+    if not isinstance(value, datetime):
+        return str(value)
+    try:
+        return value.astimezone(ZoneInfo(timezone_name)).strftime("%Y-%m-%d %H:%M:%S %Z")
+    except (ValueError, KeyError):
+        return value.isoformat()
+
+
+templates.env.filters["localtime"] = _localtime_filter
+
+router = APIRouter()
+
+_NOTICE_MESSAGES = {
+    "scanner_enabled": "Scanner enabled.",
+    "scanner_enable_failed": "Scanner could not be started; check RTSP configuration and logs.",
+    "scanner_disabled": "Scanner disabled.",
+    "revoked": "Credential revoked.",
+}
+
+_LOGIN_ERROR_MESSAGES = {
+    "not_admin": "Your account is not a member of the configured administrator group.",
+    "login_failed": "Sign-in failed or expired. Please try again.",
+    "config": "Authentication is not fully configured.",
+}
+
+
+class LoginRequired(Exception):
+    def __init__(self, next_path: str) -> None:
+        self.next_path = safe_next_path(next_path)
+
+
+def _services(request: Request) -> tuple[Settings, AuthService, RuntimeState, ScannerSupervisor]:
+    app = request.app
+    return (
+        app.state.settings,
+        app.state.auth,
+        app.state.runtime,
+        app.state.scanner_supervisor,
+    )
+
+
+def _engine(request: Request) -> Any:
+    return request.app.state.credential_engine
+
+
+def _gate(request: Request) -> GateController:
+    return cast(GateController, request.app.state.gate_controller)
+
+
+def _require_admin(request: Request) -> SessionUser:
+    auth: AuthService = request.app.state.auth
+    if not auth.configured:
+        raise HTTPException(
+            status_code=503,
+            detail="Authentication is not configured; the administration interface is disabled.",
+        )
+    user = auth.load_session(request.cookies.get(auth.settings.session_cookie_name))
+    if user is None:
+        if request.method in {"GET", "HEAD"}:
+            target = str(request.url.path)
+            if request.url.query:
+                target = f"{target}?{request.url.query}"
+            raise LoginRequired(target)
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+AdminUser = Annotated[SessionUser, Depends(_require_admin)]
+
+
+def _text(form: Any, key: str) -> str:
+    value = form.get(key)
+    return value if isinstance(value, str) else ""
+
+
+async def _form_and_csrf(request: Request, user: SessionUser) -> Any:
+    form = await request.form()
+    auth: AuthService = request.app.state.auth
+    token = form.get("csrf_token")
+    if not isinstance(token, str) or not auth.verify_csrf(user, token):
+        raise HTTPException(status_code=403, detail="CSRF validation failed.")
+    return form
+
+
+def _redirect(url: str, *, status_code: int = 303) -> RedirectResponse:
+    return RedirectResponse(url, status_code=status_code)
+
+
+def _render(
+    request: Request,
+    name: str,
+    context: dict[str, Any],
+    *,
+    status_code: int = 200,
+) -> HTMLResponse:
+    response = templates.TemplateResponse(
+        request=request,
+        name=name,
+        context=context,
+        status_code=status_code,
+    )
+    return cast(HTMLResponse, response)
+
+
+def _base_context(request: Request, user: SessionUser | None, **extra: Any) -> dict[str, Any]:
+    settings = request.app.state.settings
+    context: dict[str, Any] = {
+        "user": user,
+        "notice": _NOTICE_MESSAGES.get(request.query_params.get("notice", "")),
+        "error": extra.pop("error", None),
+        "timezone_name": settings.timezone,
+    }
+    context.update(extra)
+    return context
+
+
+@router.get("/", include_in_schema=False)
+def index() -> RedirectResponse:
+    return _redirect("/admin")
+
+
+@router.get("/auth/login", response_class=HTMLResponse)
+def login_get(
+    request: Request,
+    next: str = "/",
+    error: str | None = None,
+) -> Response:
+    auth: AuthService = request.app.state.auth
+    safe_next = safe_next_path(next)
+    if not auth.configured:
+        return _render(
+            request,
+            "login.html",
+            _base_context(request, None, configured=False, next_path=safe_next),
+            status_code=503,
+        )
+    if error is not None:
+        message = _LOGIN_ERROR_MESSAGES.get(error, _LOGIN_ERROR_MESSAGES["login_failed"])
+        status = 403 if error == "not_admin" else 400
+        return _render(
+            request,
+            "login.html",
+            _base_context(
+                request,
+                None,
+                configured=True,
+                error=message,
+                next_path=safe_next,
+            ),
+            status_code=status,
+        )
+    try:
+        authorization_url, state_token = auth.start_login(safe_next)
+    except (AuthenticationError, AuthNotConfiguredError) as exc:
+        logger.warning("OIDC login start failed: %s", type(exc).__name__)
+        return _render(
+            request,
+            "login.html",
+            _base_context(
+                request,
+                None,
+                configured=True,
+                error=(
+                    "Sign-in is temporarily unavailable because the identity provider "
+                    "could not be reached."
+                ),
+                next_path=safe_next,
+            ),
+            status_code=502,
+        )
+    response = _redirect(authorization_url, status_code=302)
+    response.set_cookie(
+        auth.state_cookie_name,
+        state_token,
+        max_age=300,
+        httponly=True,
+        secure=auth.settings.session_cookie_secure,
+        samesite="lax",
+        path="/auth",
+    )
+    return response
+
+
+@router.get("/auth/callback", response_class=HTMLResponse)
+def auth_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> Response:
+    auth: AuthService = request.app.state.auth
+    if not auth.configured:
+        return _redirect("/auth/login")
+    if error is not None or not code or not state:
+        response = _redirect("/auth/login?error=login_failed")
+        response.delete_cookie(auth.state_cookie_name, path="/auth")
+        return response
+    state_cookie = request.cookies.get(auth.state_cookie_name)
+    try:
+        _user, session_token, next_path = auth.complete_login(code, state, state_cookie)
+    except NotAuthorisedError:
+        response = _redirect("/auth/login?error=not_admin")
+    except (AuthenticationError, AuthNotConfiguredError) as exc:
+        logger.warning("OIDC callback failed: %s", type(exc).__name__)
+        response = _redirect("/auth/login?error=login_failed")
+    else:
+        response = _redirect(safe_next_path(next_path))
+        response.set_cookie(
+            auth.settings.session_cookie_name,
+            session_token,
+            max_age=auth.settings.session_max_age_seconds,
+            httponly=True,
+            secure=auth.settings.session_cookie_secure,
+            samesite="lax",
+            path="/",
+        )
+    response.delete_cookie(auth.state_cookie_name, path="/auth")
+    return response
+
+
+@router.post("/auth/logout")
+async def logout(request: Request, user: AdminUser) -> RedirectResponse:
+    await _form_and_csrf(request, user)
+    settings: Settings = request.app.state.settings
+    response = _redirect("/auth/login")
+    response.delete_cookie(settings.session_cookie_name, path="/")
+    return response
+
+
+@router.get("/admin", response_class=HTMLResponse)
+def dashboard(request: Request, user: AdminUser) -> HTMLResponse:
+    settings, _auth, runtime, _supervisor = _services(request)
+    engine = _engine(request)
+    gate = _gate(request)
+    try:
+        runtime.set_ha_connected(gate.health())
+    except Exception:
+        runtime.set_ha_connected(False)
+    snapshot = runtime.snapshot()
+    error_message: str | None = None
+    events: list[Any] = []
+    active_credential_count = 0
+    credential_names: dict[str, str] = {}
+    try:
+        events = engine.list_audit_events(limit=10)
+        credentials = engine.list_credentials(include_revoked=True)
+        credential_names = {credential.id: credential.name for credential in credentials}
+        active_credential_count = sum(1 for item in credentials if item.revoked_at is None)
+    except CredentialStoreError:
+        error_message = "Credential storage is currently unavailable; access checks fail closed."
+    return _render(
+        request,
+        "dashboard.html",
+        _base_context(
+            request,
+            user,
+            snapshot=snapshot,
+            events=events,
+            credential_names=credential_names,
+            active_credential_count=active_credential_count,
+            resources=system_resources(),
+            dry_run=settings.dry_run,
+            gate_controller=settings.gate_controller,
+            error=error_message,
+        ),
+    )
+
+
+@router.post("/admin/scanner")
+async def toggle_scanner(request: Request, user: AdminUser) -> RedirectResponse:
+    form = await _form_and_csrf(request, user)
+    _settings, _auth, _runtime, supervisor = _services(request)
+    action = _text(form, "action")
+    if action == "enable":
+        enabled = supervisor.enable()
+        return _redirect(
+            "/admin?notice=" + ("scanner_enabled" if enabled else "scanner_enable_failed")
+        )
+    if action == "disable":
+        supervisor.disable()
+        return _redirect("/admin?notice=scanner_disabled")
+    raise HTTPException(status_code=400, detail="Unknown scanner action.")
+
+
+@router.get("/admin/credentials", response_class=HTMLResponse)
+def credentials_list(
+    request: Request,
+    user: AdminUser,
+    include_revoked: str | None = None,
+) -> HTMLResponse:
+    engine = _engine(request)
+    include = include_revoked in {"1", "true", "yes", "on"}
+    error_message: str | None = None
+    try:
+        credentials = engine.list_credentials(include_revoked=include)
+    except CredentialStoreError:
+        credentials = []
+        error_message = "Credential storage is currently unavailable."
+    return _render(
+        request,
+        "credentials_list.html",
+        _base_context(
+            request,
+            user,
+            credentials=credentials,
+            include_revoked=include,
+            error=error_message,
+        ),
+    )
+
+
+def _new_credential_context(
+    request: Request,
+    user: SessionUser,
+    *,
+    form: dict[str, str] | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    values = {
+        "name": "",
+        "credential_type": CredentialType.PERMANENT.value,
+        "permitted_access_points": settings.access_point,
+        "valid_from": "",
+        "valid_until": "",
+        "max_uses": "",
+        "recurring_windows": "",
+        "notes": "",
+    }
+    if form is not None:
+        values.update(form)
+    return _base_context(
+        request,
+        user,
+        form=values,
+        credential_types=list(CredentialType),
+        error=error,
+    )
+
+
+@router.get("/admin/credentials/new", response_class=HTMLResponse)
+def credential_new_form(request: Request, user: AdminUser) -> HTMLResponse:
+    return _render(request, "credential_new.html", _new_credential_context(request, user))
+
+
+@router.post("/admin/credentials/new", response_class=HTMLResponse)
+async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
+    form = await _form_and_csrf(request, user)
+    settings, _auth, _runtime, _supervisor = _services(request)
+    values = {
+        key: _text(form, key)
+        for key in (
+            "name",
+            "credential_type",
+            "permitted_access_points",
+            "valid_from",
+            "valid_until",
+            "max_uses",
+            "recurring_windows",
+            "notes",
+        )
+    }
+    engine = _engine(request)
+    try:
+        max_uses_raw = values["max_uses"].strip()
+        max_uses: int | None = int(max_uses_raw) if max_uses_raw else None
+        issued = engine.create_credential(
+            name=values["name"],
+            credential_type=values["credential_type"],
+            permitted_access_points=parse_access_points(values["permitted_access_points"]),
+            valid_from=parse_local_datetime(values["valid_from"], settings.timezone),
+            valid_until=parse_local_datetime(values["valid_until"], settings.timezone),
+            max_uses=max_uses,
+            recurring_windows=parse_recurring_windows(values["recurring_windows"]),
+            notes=values["notes"],
+        )
+    except (CredentialValidationError, ValueError) as exc:
+        return _render(
+            request,
+            "credential_new.html",
+            _new_credential_context(request, user, form=values, error=str(exc)),
+            status_code=400,
+        )
+    except CredentialStoreError:
+        return _render(
+            request,
+            "credential_new.html",
+            _new_credential_context(
+                request,
+                user,
+                form=values,
+                error="Credential storage is currently unavailable.",
+            ),
+            status_code=503,
+        )
+    qr_uri = qr_data_uri(issued.payload)
+    qr_svg = qr_svg_text(issued.payload)
+    qr_svg_uri = qr_svg_data_uri(issued.payload)
+    pass_html = templates.get_template("pass.html").render(
+        credential=issued.credential,
+        qr_svg=qr_svg,
+        timezone_name=settings.timezone,
+    )
+    pass_uri = html_data_uri(pass_html)
+    return _render(
+        request,
+        "credential_created.html",
+        _base_context(
+            request,
+            user,
+            credential=issued.credential,
+            payload=issued.payload,
+            qr_data_uri=qr_uri,
+            qr_svg_data_uri=qr_svg_uri,
+            pass_data_uri=pass_uri,
+        ),
+    )
+
+
+@router.get("/admin/credentials/{credential_id}", response_class=HTMLResponse)
+def credential_detail(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> HTMLResponse:
+    engine = _engine(request)
+    try:
+        credential = engine.get_credential(credential_id)
+        if credential is None:
+            raise HTTPException(status_code=404, detail="Credential not found.")
+        events = engine.list_audit_events(credential_id=credential_id, limit=100)
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    return _render(
+        request,
+        "credential_detail.html",
+        _base_context(request, user, credential=credential, events=events),
+    )
+
+
+@router.post("/admin/credentials/{credential_id}/revoke")
+async def credential_revoke(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> RedirectResponse:
+    await _form_and_csrf(request, user)
+    engine = _engine(request)
+    try:
+        engine.revoke_credential(credential_id)
+    except CredentialNotFoundError:
+        raise HTTPException(status_code=404, detail="Credential not found.") from None
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    return _redirect(f"/admin/credentials/{credential_id}?notice=revoked")
+
+
+@router.get("/admin/audit", response_class=HTMLResponse)
+def audit_log(
+    request: Request,
+    user: AdminUser,
+    credential_id: str | None = None,
+    limit: int = 100,
+) -> HTMLResponse:
+    engine = _engine(request)
+    limit_value = max(1, min(int(limit), 500))
+    selected = credential_id.strip() if credential_id and credential_id.strip() else None
+    try:
+        events = engine.list_audit_events(credential_id=selected, limit=limit_value)
+        credentials = engine.list_credentials(include_revoked=True)
+    except CredentialStoreError:
+        events = []
+        credentials = []
+    names = {credential.id: credential.name for credential in credentials}
+    return _render(
+        request,
+        "audit.html",
+        _base_context(
+            request,
+            user,
+            events=events,
+            credentials=credentials,
+            credential_names=names,
+            selected_credential_id=selected,
+            limit=limit_value,
+        ),
+    )
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(LoginRequired)
+    async def login_required_handler(request: Request, exc: LoginRequired) -> RedirectResponse:
+        query = urlencode({"next": exc.next_path})
+        return _redirect(f"/auth/login?{query}")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> HTMLResponse:
+        if exc.status_code in {301, 302, 303, 307, 308} and exc.headers:
+            location = exc.headers.get("Location")
+            if location:
+                return HTMLResponse(status_code=exc.status_code, headers={"Location": location})
+        try:
+            title = HTTPStatus(exc.status_code).phrase
+        except ValueError:
+            title = "Error"
+        detail = exc.detail if isinstance(exc.detail, str) else "Request could not be completed."
+        return _render(
+            request,
+            "error.html",
+            {
+                "user": None,
+                "notice": None,
+                "error": None,
+                "status_code": exc.status_code,
+                "title": title,
+                "detail": detail,
+                "timezone_name": request.app.state.settings.timezone
+                if hasattr(request.app.state, "settings")
+                else "UTC",
+            },
+            status_code=exc.status_code,
+        )

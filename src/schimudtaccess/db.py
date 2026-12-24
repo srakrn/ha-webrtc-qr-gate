@@ -1,0 +1,272 @@
+"""SQLite schema, connection settings and forward-only migrations."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+
+from schimudtaccess.timeutils import format_timestamp, utc_now
+
+MIGRATIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+)
+"""
+
+
+class DatabaseError(RuntimeError):
+    """Base error for storage failures."""
+
+
+class DatabaseUnavailableError(DatabaseError):
+    """Raised when SQLite cannot be opened or accessed."""
+
+
+class DatabaseMigrationError(DatabaseError):
+    """Raised when migrations cannot be applied safely."""
+
+
+@dataclass(frozen=True, slots=True)
+class Migration:
+    version: int
+    name: str
+    statements: tuple[str, ...]
+
+
+MIGRATION_0001_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE credentials (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(name) > 0),
+        token_hash TEXT NOT NULL UNIQUE CHECK (length(token_hash) = 64),
+        credential_type TEXT NOT NULL CHECK (
+            credential_type IN (
+                'permanent',
+                'temporary',
+                'single_use',
+                'limited_use',
+                'recurring'
+            )
+        ),
+        valid_from TEXT NOT NULL,
+        valid_until TEXT,
+        max_uses INTEGER CHECK (max_uses IS NULL OR max_uses >= 1),
+        use_count INTEGER NOT NULL DEFAULT 0 CHECK (use_count >= 0),
+        permitted_access_points TEXT NOT NULL,
+        recurring_windows TEXT NOT NULL DEFAULT '[]',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        revoked_at TEXT,
+        last_accessed_at TEXT,
+        CHECK (max_uses IS NULL OR use_count <= max_uses)
+    )
+    """,
+    """
+    CREATE INDEX idx_credentials_revoked_at ON credentials(revoked_at)
+    """,
+    """
+    CREATE TABLE audit_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        credential_id TEXT REFERENCES credentials(id) ON DELETE RESTRICT,
+        credential_fingerprint TEXT NOT NULL CHECK (length(credential_fingerprint) = 12),
+        access_point TEXT NOT NULL,
+        authorization_result TEXT NOT NULL CHECK (
+            authorization_result IN ('authorised', 'denied')
+        ),
+        denial_reason TEXT CHECK (
+            denial_reason IS NULL OR denial_reason IN (
+                'unknown_credential',
+                'revoked',
+                'not_yet_valid',
+                'expired',
+                'usage_limit_reached',
+                'access_point_not_permitted',
+                'outside_schedule',
+                'engine_unavailable'
+            )
+        ),
+        gate_command_result TEXT,
+        gate_confirmed_at TEXT,
+        CHECK (
+            (authorization_result = 'authorised' AND denial_reason IS NULL)
+            OR (authorization_result = 'denied' AND denial_reason IS NOT NULL)
+        )
+    )
+    """,
+    """
+    CREATE INDEX idx_audit_events_timestamp ON audit_events(timestamp DESC)
+    """,
+    """
+    CREATE INDEX idx_audit_events_credential_id ON audit_events(credential_id)
+    """,
+)
+
+MIGRATION_0002_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE audit_events_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        credential_id TEXT REFERENCES credentials(id) ON DELETE RESTRICT,
+        credential_fingerprint TEXT NOT NULL CHECK (length(credential_fingerprint) = 12),
+        access_point TEXT NOT NULL,
+        authorization_result TEXT NOT NULL CHECK (
+            authorization_result IN ('authorised', 'denied')
+        ),
+        denial_reason TEXT CHECK (
+            denial_reason IS NULL OR denial_reason IN (
+                'unknown_credential',
+                'revoked',
+                'not_yet_valid',
+                'expired',
+                'usage_limit_reached',
+                'access_point_not_permitted',
+                'outside_schedule',
+                'engine_unavailable',
+                'gate_not_closed',
+                'gate_state_unknown',
+                'gate_state_unavailable'
+            )
+        ),
+        gate_command_result TEXT,
+        gate_confirmed_at TEXT,
+        CHECK (
+            (authorization_result = 'authorised' AND denial_reason IS NULL)
+            OR (authorization_result = 'denied' AND denial_reason IS NOT NULL)
+        )
+    )
+    """,
+    """
+    INSERT INTO audit_events_v2 (
+        id, timestamp, credential_id, credential_fingerprint, access_point,
+        authorization_result, denial_reason, gate_command_result, gate_confirmed_at
+    )
+    SELECT
+        id, timestamp, credential_id, credential_fingerprint, access_point,
+        authorization_result, denial_reason, gate_command_result, gate_confirmed_at
+    FROM audit_events
+    """,
+    "DROP TABLE audit_events",
+    "ALTER TABLE audit_events_v2 RENAME TO audit_events",
+    """
+    CREATE INDEX idx_audit_events_timestamp ON audit_events(timestamp DESC)
+    """,
+    """
+    CREATE INDEX idx_audit_events_credential_id ON audit_events(credential_id)
+    """,
+)
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "credentials_and_audit_events", MIGRATION_0001_STATEMENTS),
+    Migration(2, "gate_denial_reasons", MIGRATION_0002_STATEMENTS),
+)
+
+
+class Database:
+    """Small SQLite helper that opens a fresh connection per operation.
+
+    Each connection enables foreign keys, a busy timeout and WAL journaling so
+    that the admin service and scanner worker can safely share the database.
+    Credential redemption uses ``BEGIN IMMEDIATE`` transactions to serialise
+    writers across connections and processes.
+    """
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+
+    def connect(self) -> sqlite3.Connection:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            conn = sqlite3.connect(self.path, timeout=10.0, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA busy_timeout = 10000")
+            conn.execute("PRAGMA journal_mode = WAL")
+        except (sqlite3.Error, OSError) as exc:
+            raise DatabaseUnavailableError(f"cannot open database {self.path}") from exc
+        with suppress(OSError):
+            os.chmod(self.path, 0o600)
+        return conn
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def transaction(self, *, immediate: bool = True) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            try:
+                yield conn
+            except BaseException:
+                with suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                raise
+            else:
+                try:
+                    conn.execute("COMMIT")
+                except BaseException:
+                    with suppress(sqlite3.Error):
+                        conn.execute("ROLLBACK")
+                    raise
+        finally:
+            conn.close()
+
+    def migrate(self) -> tuple[int, ...]:
+        """Apply all pending migrations inside one immediate transaction."""
+        known = {migration.version: migration.name for migration in MIGRATIONS}
+        applied: list[int] = []
+        try:
+            with self.transaction(immediate=True) as conn:
+                conn.execute(MIGRATIONS_TABLE_SQL)
+                rows = conn.execute(
+                    "SELECT version, name FROM schema_migrations ORDER BY version"
+                ).fetchall()
+                existing = {int(row["version"]): str(row["name"]) for row in rows}
+                unknown = sorted(set(existing) - set(known))
+                if unknown:
+                    raise DatabaseMigrationError(
+                        f"database has unapplied newer migrations: {unknown}"
+                    )
+                for version, name in existing.items():
+                    if known[version] != name:
+                        raise DatabaseMigrationError(
+                            f"migration {version} name mismatch: {name!r} != {known[version]!r}"
+                        )
+                for migration in sorted(MIGRATIONS, key=lambda item: item.version):
+                    if migration.version in existing:
+                        continue
+                    for statement in migration.statements:
+                        conn.execute(statement)
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version, name, applied_at) "
+                        "VALUES (?, ?, ?)",
+                        (migration.version, migration.name, format_timestamp(utc_now())),
+                    )
+                    applied.append(migration.version)
+        except DatabaseMigrationError:
+            raise
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise DatabaseMigrationError("database migration failed") from exc
+        return tuple(applied)
+
+    def schema_versions(self) -> tuple[int, ...]:
+        try:
+            with self.connection() as conn:
+                rows = conn.execute(
+                    "SELECT version FROM schema_migrations ORDER BY version"
+                ).fetchall()
+        except sqlite3.Error as exc:
+            raise DatabaseUnavailableError("cannot read schema versions") from exc
+        return tuple(int(row["version"]) for row in rows)

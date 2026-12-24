@@ -1,11 +1,184 @@
 """Application entrypoint for the SchimudtACCESS administration service."""
 
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
-app = FastAPI(title="SchimudtACCESS")
+from schimudtaccess.access import AccessController
+from schimudtaccess.auth import AuthService
+from schimudtaccess.config import Settings
+from schimudtaccess.credentials import CredentialEngine, CredentialStoreError
+from schimudtaccess.gate import GateController, build_gate_controller
+from schimudtaccess.publisher import (
+    MqttPublisher,
+    NullPublisher,
+    Publisher,
+    StatusReporter,
+)
+from schimudtaccess.runtime import RuntimeState
+from schimudtaccess.supervisor import ScannerSupervisor
+from schimudtaccess.web.routes import install_error_handlers, router
+
+logger = logging.getLogger(__name__)
 
 
-@app.get("/healthz")
-def healthz() -> dict[str, str]:
-    """Liveness probe. Must never expose sensitive information."""
-    return {"status": "ok"}
+def _build_services(
+    app: FastAPI, settings: Settings
+) -> tuple[
+    CredentialEngine,
+    RuntimeState,
+    GateController,
+    Publisher,
+    AccessController,
+    ScannerSupervisor,
+    AuthService,
+    StatusReporter | None,
+]:
+    runtime = RuntimeState()
+    credential_engine = CredentialEngine.from_settings(settings)
+    try:
+        credential_engine.migrate()
+    except Exception:
+        # Credential operations fail closed on storage errors; the health
+        # endpoint and scanner diagnostics remain available.
+        logger.exception("database migration failed; credential operations will fail closed")
+    else:
+        try:
+            removed = credential_engine.prune_audit_events(settings.audit_retention_days)
+            if removed:
+                logger.info("pruned %d audit events older than retention window", removed)
+        except Exception:
+            logger.exception("audit retention pruning failed; continuing with existing audit log")
+        try:
+            runtime.initialise_from_summary(credential_engine.audit_summary())
+        except CredentialStoreError:
+            logger.warning("could not load initial audit counters")
+
+    gate_controller = build_gate_controller(settings)
+
+    def on_scanner_command(enable: bool) -> None:
+        supervisor = getattr(app.state, "scanner_supervisor", None)
+        publisher = getattr(app.state, "publisher", None)
+        if supervisor is None:
+            return
+        if enable:
+            supervisor.enable()
+        else:
+            supervisor.disable()
+        if publisher is not None:
+            publisher.publish_snapshot(runtime.snapshot())
+
+    publisher: Publisher
+    mqtt_publisher: MqttPublisher | None = None
+    if settings.mqtt_configured:
+        mqtt_publisher = MqttPublisher(
+            settings,
+            on_scanner_command=on_scanner_command,
+        )
+        publisher = mqtt_publisher
+    else:
+        publisher = NullPublisher()
+
+    access_controller = AccessController(
+        settings=settings,
+        engine=credential_engine,
+        gate_controller=gate_controller,
+        runtime=runtime,
+        publisher=publisher,
+    )
+    scanner_supervisor = ScannerSupervisor(
+        settings=settings,
+        access_controller=access_controller,
+        runtime=runtime,
+    )
+    auth = AuthService(settings)
+
+    reporter: StatusReporter | None = None
+    if mqtt_publisher is not None:
+
+        def refresh_gate_health() -> None:
+            try:
+                runtime.set_ha_connected(gate_controller.health())
+            except Exception:
+                runtime.set_ha_connected(False)
+
+        reporter = StatusReporter(
+            publisher=mqtt_publisher,
+            get_snapshot=runtime.snapshot,
+            interval_seconds=settings.mqtt_publish_interval_seconds,
+            on_tick=refresh_gate_health,
+        )
+    return (
+        credential_engine,
+        runtime,
+        gate_controller,
+        publisher,
+        access_controller,
+        scanner_supervisor,
+        auth,
+        reporter,
+    )
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    app = FastAPI(title="SchimudtACCESS")
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        current_settings = settings if settings is not None else Settings()
+        (
+            credential_engine,
+            runtime,
+            gate_controller,
+            publisher,
+            access_controller,
+            scanner_supervisor,
+            auth,
+            reporter,
+        ) = _build_services(application, current_settings)
+        application.state.settings = current_settings
+        application.state.credential_engine = credential_engine
+        application.state.runtime = runtime
+        application.state.gate_controller = gate_controller
+        application.state.publisher = publisher
+        application.state.access_controller = access_controller
+        application.state.auth = auth
+        application.state.scanner_supervisor = scanner_supervisor
+        application.state.reporter = reporter
+        # Backwards-compatible diagnostics attributes from Phase 1.
+        application.state.scanner_thread = None
+        application.state.scanner_lock = None
+        try:
+            if reporter is not None:
+                reporter.start()
+            if isinstance(publisher, MqttPublisher):
+                publisher.start()
+            if current_settings.scanner_enabled:
+                scanner_supervisor.enable()
+            yield
+        finally:
+            if reporter is not None:
+                reporter.stop()
+            scanner_supervisor.shutdown()
+            access_controller.close()
+            gate_controller.close()
+            publisher.close()
+            auth.close()
+
+    app.router.lifespan_context = lifespan
+    app.include_router(router)
+    install_error_handlers(app)
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, str]:
+        """Liveness probe. Must never expose sensitive information."""
+        return {"status": "ok"}
+
+    return app
+
+
+app = create_app()

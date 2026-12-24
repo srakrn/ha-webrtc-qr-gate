@@ -1,0 +1,246 @@
+# Architecture
+
+Status: Phases 3 (gate control/MQTT/access flow) and 4 (admin UI/OIDC)
+implemented. The scanner defaults to dry-run, the default gate controller is a
+mock, no OIDC client exists yet, and physical gate actuation remains
+unapproved. This document covers the current modules and safety boundaries;
+Phase 5 hardening remains pending.
+
+## Runtime shape
+
+```text
+FastAPI admin service (src/schimudtaccess/main.py)
+  ├─ lifespan: migrations + audit retention -> CredentialEngine
+  ├─ /healthz (liveness only, no sensitive data)
+  ├─ OIDC web UI (src/schimudtaccess/web/, src/schimudtaccess/auth.py)
+  │    ├─ /auth/login, /auth/callback, /auth/logout
+  │    ├─ /admin dashboard, credentials, one-time QR/pass, audit
+  │    └─ CSRF-protected forms, HMAC-signed sessions, admin-group check
+  ├─ ScannerSupervisor (src/schimudtaccess/supervisor.py)
+  │    └─ ScannerWorker (src/schimudtaccess/scanner/worker.py)
+  │         ├─ FFmpegStreamSession -> go2rtc RTSP -> raw gray frames
+  │         ├─ FrameBuffer (bounded, latest-frame)
+  │         ├─ QrDetector (ZXing-C++, QR only) -> token hash only
+  │         ├─ DuplicateSuppressor (per token-hash)
+  │         └─ AccessController (src/schimudtaccess/access.py)
+  │              ├─ CredentialEngine -> SQLite + audit log
+  │              ├─ GateController -> mock or Home Assistant REST
+  │              └─ Publisher -> MQTT discovery/events/state
+  ├─ RuntimeState (thread-safe live status for UI/MQTT)
+  ├─ MqttPublisher + StatusReporter (optional when mqtt_host is set)
+  └─ Gate controller health/state -> HA REST or mock
+
+CLI dry-run/benchmark (python -m schimudtaccess.scanner)
+  └─ ScannerWorker with a process-wide lock file (dry-run only)
+```
+
+The administration API stays responsive if the stream, scanner, gate adapter,
+MQTT broker or database fails. The embedded worker catches stream/session
+errors, the CLI is a separate process, `/healthz` only returns liveness status,
+and credential evaluation/redemption and gate safety checks fail closed. The
+scanner remains dry-run unless `dry_run=false`; a non-dry-run run uses the mock
+controller unless `gate_controller=home_assistant` is explicitly configured.
+Physical actuation has not been enabled or approved.
+
+## Configuration
+
+All settings come from `SCHIMUDTACCESS_*` environment variables through
+`schimudtaccess.config.Settings` (`pydantic-settings`). Defaults are safe:
+`dry_run=true`, `gate_controller=mock`, `scanner_enabled=false`, 3 FPS,
+640x480 aspect-preserved output, no scan region, software decoding, 45 s
+startup timeout, 10 s stall timeout, 1-5 s reconnect backoff and 5 s duplicate
+suppression window. The RTSP URL and tokens/secrets use `SecretStr`. RTSP must
+point at go2rtc (never a direct camera connection).
+
+Phase 2 settings: `timezone=Asia/Bangkok` (verified stack timezone), logical
+`access_point=carport_gate`, `audit_retention_days=90`. Phase 3 settings:
+`ha_url`, `ha_token`, `ha_gate_state_entity_id`, `ha_gate_entity_id`,
+`ha_verify_tls=true`, `ha_timeout_seconds=5`,
+`gate_confirmation_timeout_seconds=5`, `gate_confirmation_poll_seconds=0.25`,
+MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
+`schimudtaccess`, client ID and publish interval. Phase 4 settings:
+`oidc_issuer`, `oidc_client_id`, `oidc_client_secret`, `oidc_redirect_uri`,
+`oidc_admin_group`, `oidc_scopes`, `oidc_timeout_seconds`,
+`session_secret` (>=32 chars), `session_cookie_name`,
+`session_cookie_secure=true`, `session_max_age_seconds=28800`. See
+`.env.example`; do not invent real endpoints, client IDs, groups or secrets.
+
+## Video ingestion
+
+- One `FFmpeg` subprocess per stream session, started with `-nostdin`,
+  `-rtsp_transport tcp`, `-an`, `-sn`, `-dn`, optional `-hwaccel`, an `fps`
+  filter at `scan_fps`, optional source-pixel `crop`, aspect-preserving
+  `scale`/`pad` to `scan_width`×`scan_height`, and `rawvideo`/`gray` output to
+  stdout. Frames are never written to disk.
+- A reader thread copies fixed-size gray frames into a bounded `FrameBuffer`
+  (default capacity 1). Publishing beyond capacity discards the oldest frame and
+  increments a drop counter; the worker discards frames older than
+  `stale_frame_seconds` before scanning.
+- `FFmpegStreamSession.close()` terminates (then kills if needed) and reaps the
+  subprocess and joins its threads before returning. `ScannerWorker` closes one
+  session before starting the next, so FFmpeg processes cannot overlap within a
+  worker. `ScannerSupervisor` and the CLI take an advisory `flock` lock next to
+  the database (`scanner.lock`) to prevent duplicate workers. The supervisor
+  supports runtime enable/disable from the dashboard and MQTT switch.
+- Reconnect handling triggers on EOF/process exit, startup timeout, or stall
+  timeout, with bounded exponential backoff. Backoff resets after a stream stays
+  healthy for `healthy_stream_seconds`. Nothing is queued across outages.
+- `ScannerWorker` reports session/frame/candidate lifecycle events to an
+  optional observer; `RuntimeState` uses these for camera connectivity,
+  measured FPS and last successful scan, ignoring observer failures.
+
+## Recognition and duplicate suppression
+
+- `QrDetector` runs ZXing-C++ with `BarcodeFormat.QRCode` only (rotation,
+  downscale and inversion tried). It accepts legacy
+  `schimudtaccess:v1:<32-128 token chars>` and compact
+  `sa:v2:<22-128 token chars>` payloads (ADR 0006/0010). Decoded text is
+  never navigated to or executed; unrelated QR content is counted and ignored.
+- Parsing immediately hashes the token with SHA-256. `CredentialCandidate`
+  carries only `token_hash`; logs use its 12-character fingerprint. Raw tokens
+  are not logged, stored, or passed to the handler.
+- `DuplicateSuppressor` emits a token hash once on first appearance and keeps
+  suppressing it while visible (brief missed frames are tolerated). It re-arms
+  only after the code has been absent for `duplicate_suppression_seconds`.
+- Worker statistics (`WorkerStats`) count frames received/scanned, bounded
+  buffer drops, stale drops, unrelated QR codes, duplicates suppressed,
+  candidates emitted, scan FPS, detector time, reconnects and handler errors.
+  The CLI prints these with self/child CPU and max RSS figures; no sensitive
+  values are included.
+
+## Credential engine (Phase 2)
+
+- **Storage and migrations.** `schimudtaccess.db.Database` opens a fresh SQLite
+  connection per operation with foreign keys, WAL journaling, a 10 s busy
+  timeout and `0600` file permissions. Migration 0001 creates `credentials`,
+  `audit_events` and indexes; migration 0002 extends audit denial reasons for
+  gate safety checks. `schema_migrations` records versions.
+  `Database.migrate()` applies pending migrations in one `BEGIN IMMEDIATE`
+  transaction, is idempotent, and refuses unknown/newer versions. The FastAPI
+  lifespan runs migrations and audit-retention pruning at startup; failures are
+  logged and operations fail closed.
+- **Credential creation.** `CredentialEngine.create_credential()` validates
+  names, access points, notes and type policies, then returns an
+  `IssuedCredential` containing the stored credential metadata and the raw
+  token exactly once (`repr` redacts the token) plus a `payload` property for
+  QR rendering. New tokens use 18 random bytes via
+  `secrets.token_urlsafe(18)` (24 characters, 144 bits) in the compact
+  `sa:v2:<token>` envelope; only their SHA-256 hex hash is stored, matching
+  the scanner's `CredentialCandidate.token_hash`. Legacy v1 tokens/codes
+  remain valid.
+- **Types.** `permanent` (no expiry or usage limit), `temporary` (requires
+  `valid_until`), `single_use` (`max_uses=1`), `limited_use` (requires positive
+  `max_uses`) and `recurring` (requires one or more windows). `valid_until` is
+  optional for single-use, limited-use and recurring credentials. Unknown IDs
+  raise `CredentialNotFoundError`; `revoke_credential()` sets `revoked_at`
+  idempotently.
+- **Validation order and recurring schedules.** `evaluate()` is read-only and
+  checks unknown credential, revoked, not yet valid, expired (`valid_until`
+  exclusive), usage limit, access-point permission, then recurring schedule.
+  Recurring windows use `timezone` (default `Asia/Bangkok`), Python weekday
+  numbering (Monday = 0) for the window's start day, end-exclusive times, and
+  cross-midnight windows when end is earlier than start.
+- **Atomic redemption.** `redeem()` validates, increments `use_count` with a
+  conditional `UPDATE` and inserts an audit row inside one `BEGIN IMMEDIATE`
+  transaction. Concurrent redemptions cannot double-spend; usage is never
+  refunded automatically so an ambiguous gate command cannot replay a
+  consumed single-use credential. Storage failures roll back and return a
+  fail-closed `engine_unavailable` denial.
+- **Audit log.** Every redemption and `record_denial()` call writes a row with
+  UTC timestamp, credential ID (null for unknown tokens), 12-character
+  fingerprint, access point, authorisation result, denial reason and nullable
+  gate command/confirmation fields. `update_gate_outcome()` records
+  `submitted`/`failed`/`ambiguous` and separate confirmation timestamps.
+  `audit_summary()` supplies counters; `list_audit_events()` filters by
+  credential and bounded limit; `prune_audit_events()` enforces
+  `audit_retention_days` on startup. Raw tokens and payloads are never stored
+  or logged.
+
+## Gate control and access flow (Phase 3)
+
+- `HomeAssistantGateController` uses the HA REST API with a least-privilege
+  token against the configured entities. It calls only
+  `cover.open_cover`; close/toggle operations do not exist in the adapter. It
+  maps state as `closed`, open/not-closed (`open|opening|closing`), unknown or
+  unavailable; HTTP/network errors make state unavailable. Command results:
+  2xx -> `submitted`; 4xx -> `failed`; 5xx/timeout/transport exception ->
+  `ambiguous`; nothing is retried. `MockGateController` never touches hardware;
+  it is the default controller. `UnavailableGateController` fails closed on
+  incomplete HA configuration.
+- `AccessController` dry-run evaluates only and logs the fingerprint/decision.
+  Active flow: evaluate -> audit denials -> require gate exactly closed (deny
+  gate reasons without consuming usage) -> atomic redeem -> one explicit open
+  command -> record command result -> immediate/async confirmation poll
+  updating `gate_confirmed_at` separately -> publish access event. Gate state
+  failures and adapter exceptions fail closed; ambiguity after redemption
+  consumes usage conservatively and is visible in the audit log.
+- Commands and events are never queued during outages; there is no automatic
+  retry or close. Existing HA template guards and cooldown remain intact.
+- `RuntimeState` tracks scanner/stream/HA/service health, FPS, last scan,
+  authorised/denied counters/timestamps and confirmed gate time for the
+  dashboard and MQTT.
+
+## MQTT and Home Assistant entities (Phase 3)
+
+- `MqttPublisher` is disabled when `mqtt_host` is empty. It uses `paho-mqtt`
+  with LWT availability (`<prefix>/availability`), retained Home Assistant
+  discovery configs and retained state topics under `<prefix>/...`; a periodic
+  `StatusReporter` publishes snapshots and refreshes HA connectivity.
+- Discovery exposes scanner availability, camera stream availability, scanner
+  FPS, last successful scan, last authorised/denied access, total
+  successful/denied accesses, service health, HA connectivity, last confirmed
+  gate opening and a scanner enable/disable switch. The switch command topic
+  `<prefix>/scanner/enabled/set` (ON/OFF) toggles the supervisor.
+- Structured JSON events are published on `<prefix>/event/access` with audit
+  event ID, timestamp, credential ID/name, access point, authorisation result,
+  denial reason, gate command result and confirmation time; confirmation updates
+  go to `<prefix>/event/gate`. Raw tokens/payloads are never published.
+
+## Administration UI and authentication (Phase 4)
+
+- Server-rendered FastAPI + Jinja2 pages with inline responsive CSS and no
+  frontend framework or external assets: dashboard (`/admin`), credentials
+  list/create/revoke/detail, one-time created credential page with QR PNG and
+  visitor pass downloads, and filterable audit log (`/admin/audit`). All
+  mutating forms require the per-session CSRF token.
+- OIDC login uses Authorization Code + PKCE S256, signed state/nonce cookie,
+  token exchange via `httpx` with `client_secret_basic`, ID-token validation
+  against JWKS with asymmetric algorithms only (issuer/audience/expiry/nonce/
+  required claims), optional userinfo merge with subject consistency check,
+  and mandatory membership of `oidc_admin_group`. Tests use an in-process fake
+  OIDC provider; the real client is not created yet.
+- Session cookies are HMAC-SHA256 signed with `session_secret`, `HttpOnly`,
+  `SameSite=Lax`, `Secure` by default, with expiry; `next` redirects are limited
+  to local relative paths. If OIDC/session values are incomplete, admin routes
+  return 503 and the login page lists required configuration; `/healthz` is
+  unchanged.
+- QR PNGs are produced by existing `zxing-cpp` plus a small standard-library
+  PNG encoder at error-correction level `L`; the compact v2 payload yields a
+  25-module QR (33x33 including ZXing's quiet zone), exported at compact
+  scale/size with SVG export also available and inline SVG in visitor passes.
+  The raw token/payload is shown only once at creation. Visitor passes are
+  self-contained downloadable HTML with inline CSS/QR (no admin navigation,
+  no external network assets) and are not persisted; after creation they
+  cannot be regenerated (revoke and reissue).
+- Dashboard calls gate health and shows scanner/camera/HA/service status,
+  counters, recent audit events, active credential count and process/host
+  resource figures.
+
+## Phase boundaries and risks
+
+- **Optical validation is still unverified.** The Phase 0 waiver (ADR 0002)
+  requires Phase 1 dry-run validation with printed cards and phone displays in
+  daylight and at night on the actual D235/go2rtc stream. Physical gate
+  actuation remains disabled and unapproved.
+- The existing `tapo_d235_sd` go2rtc stream was slow to start and dropped in
+  Phase 0; Phase 1 measures this rather than assuming the 15 s recovery target
+  is met (see `docs/benchmarks.md`).
+- Hardware decoding is configured as an optional FFmpeg argument only; the
+  scanner VM has no `/dev/dri`, so software decode is the verified path.
+- MQTT broker credentials are not configured; MQTT publishing is best-effort
+  and does not queue gate commands. The real OIDC client/group and production
+  redirect URI must be created with approval; until then the admin UI fails
+  closed.
+- Rate limiting of repeated invalid credential scans, security review,
+  failure-injection/soak testing, backup/recovery runbooks and physical
+  actuation approval remain Phase 5 work.

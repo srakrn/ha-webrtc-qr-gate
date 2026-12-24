@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import base64
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi.testclient import TestClient
+
+from oidc_fake import FakeOidcProvider
+from schimudtaccess.auth import AuthService, OidcClient, SessionSigner, SessionUser
+from schimudtaccess.config import Settings
+from schimudtaccess.credentials import CredentialType, token_hash
+from schimudtaccess.main import create_app
+
+ADMIN_GROUP = "app_schimudtaccess_admin"
+
+
+def web_settings(tmp_path: Path, **overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "database_path": tmp_path / "state.db",
+        "oidc_issuer": "https://idp.test",
+        "oidc_client_id": "schimudtaccess-client",
+        "oidc_client_secret": "test-client-secret",
+        "oidc_redirect_uri": "https://access.test/auth/callback",
+        "oidc_admin_group": ADMIN_GROUP,
+        "session_secret": "s" * 48,
+        "session_cookie_secure": False,
+        "scanner_enabled": False,
+        "dry_run": True,
+        "gate_controller": "mock",
+        "timezone": "Asia/Bangkok",
+    }
+    values.update(overrides)
+    return Settings(_env_file=None, **values)
+
+
+def session_cookie(settings: Settings) -> tuple[SessionUser, str]:
+    signer = SessionSigner(settings)
+    user, token = signer.create_session(
+        subject="alice",
+        email="alice@example.test",
+        name="Alice Admin",
+        groups=(ADMIN_GROUP,),
+    )
+    return user, token
+
+
+def install_session(client: TestClient, settings: Settings, token: str) -> None:
+    client.cookies.set(settings.session_cookie_name, token)
+
+
+def test_admin_routes_require_authentication(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    with TestClient(application) as client:
+        response = client.get("/admin", follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"].startswith("/auth/login?next=%2Fadmin")
+        post_response = client.post(
+            "/admin/credentials/new",
+            data={"csrf_token": "none"},
+            follow_redirects=False,
+        )
+        assert post_response.status_code == 401
+        assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_unconfigured_auth_disables_admin_interface(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        database_path=tmp_path / "state.db",
+        scanner_enabled=False,
+    )
+    application = create_app(settings)
+    with TestClient(application) as client:
+        login = client.get("/auth/login")
+        assert login.status_code == 503
+        assert "OIDC authentication is not configured" in login.text
+        admin = client.get("/admin")
+        assert admin.status_code == 503
+        assert "disabled" in admin.text
+
+
+def test_oidc_web_login_callback_and_logout(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    provider = FakeOidcProvider()
+    oidc_client = OidcClient(settings, client=provider.client())
+    service = AuthService(
+        settings,
+        oidc=oidc_client,
+        signer=SessionSigner(settings),
+    )
+    with TestClient(application) as client:
+        application.state.auth = service
+        login_response = client.get("/auth/login?next=/admin/credentials", follow_redirects=False)
+        assert login_response.status_code == 302
+        location = urlsplit(login_response.headers["location"])
+        login_url = f"{location.scheme}://{location.netloc}{location.path}"
+        assert login_url == provider.authorization_endpoint
+        query = parse_qs(location.query)
+        state = query["state"][0]
+        nonce = service.signer.load_login_state(  # type: ignore[union-attr]
+            client.cookies.get(service.state_cookie_name)
+        )
+        assert nonce is not None
+        provider.nonce = nonce.nonce
+
+        callback = client.get(
+            f"/auth/callback?code=code-1&state={state}",
+            follow_redirects=False,
+        )
+        assert callback.status_code == 303
+        assert callback.headers["location"] == "/admin/credentials"
+        assert settings.session_cookie_name in client.cookies
+        page = client.get("/admin/credentials")
+        assert page.status_code == 200
+        assert "Credentials" in page.text
+        assert "Alice Admin" in page.text
+
+        user = service.load_session(client.cookies.get(settings.session_cookie_name))
+        assert user is not None
+        logout = client.post(
+            "/auth/logout",
+            data={"csrf_token": user.csrf_token},
+            follow_redirects=False,
+        )
+        assert logout.status_code == 303
+        assert client.get("/admin", follow_redirects=False).status_code == 303
+    oidc_client.close()
+
+
+def test_oidc_web_callback_denies_non_admin(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    provider = FakeOidcProvider(groups=("other_group",))
+    oidc_client = OidcClient(settings, client=provider.client())
+    service = AuthService(settings, oidc=oidc_client, signer=SessionSigner(settings))
+    with TestClient(application) as client:
+        application.state.auth = service
+        login_response = client.get("/auth/login", follow_redirects=False)
+        state = parse_qs(urlsplit(login_response.headers["location"]).query)["state"][0]
+        login_state = service.signer
+        assert login_state is not None
+        loaded = login_state.load_login_state(client.cookies.get(service.state_cookie_name))
+        assert loaded is not None
+        provider.nonce = loaded.nonce
+        callback = client.get(
+            f"/auth/callback?code=code-1&state={state}",
+            follow_redirects=False,
+        )
+        assert callback.status_code == 303
+        assert callback.headers["location"] == "/auth/login?error=not_admin"
+        page = client.get("/auth/login?error=not_admin")
+        assert page.status_code == 403
+        assert "administrator group" in page.text
+        assert client.get("/admin", follow_redirects=False).status_code == 303
+    oidc_client.close()
+
+
+def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        dashboard = client.get("/admin")
+        assert dashboard.status_code == 200
+        assert "Dashboard" in dashboard.text
+        assert "Scanner" in dashboard.text
+        assert "Dry-run mode is enabled" in dashboard.text
+
+        new_form = client.get("/admin/credentials/new")
+        assert new_form.status_code == 200
+        assert "Create credential" in new_form.text
+
+        csrf = user.csrf_token
+        without_csrf = client.post(
+            "/admin/credentials/new",
+            data={
+                "name": "Visitor One",
+                "credential_type": "temporary",
+                "permitted_access_points": "carport_gate",
+            },
+        )
+        assert without_csrf.status_code == 403
+        with_wrong_csrf = client.post(
+            "/admin/credentials/new",
+            data={
+                "csrf_token": "wrong",
+                "name": "Visitor One",
+                "credential_type": "temporary",
+                "permitted_access_points": "carport_gate",
+            },
+        )
+        assert with_wrong_csrf.status_code == 403
+
+        created = client.post(
+            "/admin/credentials/new",
+            data={
+                "csrf_token": csrf,
+                "name": "Visitor One",
+                "credential_type": "temporary",
+                "permitted_access_points": "carport_gate",
+                "valid_from": "",
+                "valid_until": "2027-01-01T12:00",
+                "max_uses": "",
+                "recurring_windows": "",
+                "notes": "Test note",
+            },
+        )
+        assert created.status_code == 200
+        assert "Credential created" in created.text
+        assert "data:image/png;base64," in created.text
+        assert "data:image/svg+xml;base64," in created.text
+        assert "Download QR SVG" in created.text
+        assert "data:text/html;charset=utf-8;base64," in created.text
+        payload_match = re.search(r"sa:v2:[A-Za-z0-9_-]{22,128}", created.text)
+        assert payload_match is not None
+        payload = payload_match.group(0)
+        raw_token = payload.split("sa:v2:", 1)[1]
+        assert len(raw_token) == 24
+
+        engine = application.state.credential_engine
+        credentials = engine.list_credentials(include_revoked=True)
+        assert len(credentials) == 1
+        credential = credentials[0]
+        assert credential.name == "Visitor One"
+        assert credential.credential_type is CredentialType.TEMPORARY
+        assert credential.valid_until == datetime(2027, 1, 1, 5, 0, tzinfo=UTC)
+        assert credential.notes == "Test note"
+        assert credential.token_hash == token_hash(raw_token)
+
+        png_uri = re.search(r"data:image/png;base64,([A-Za-z0-9+/=]+)", created.text)
+        assert png_uri is not None
+        assert base64.b64decode(png_uri.group(1)).startswith(b"\x89PNG\r\n\x1a\n")
+        pass_uri = re.search(r"data:text/html;charset=utf-8;base64,([A-Za-z0-9+/=]+)", created.text)
+        assert pass_uri is not None
+        pass_html = base64.b64decode(pass_uri.group(1)).decode("utf-8")
+        assert "Visitor One" in pass_html
+        assert "How to use" in pass_html
+        assert "SchimudtACCESS" in pass_html
+        assert "<svg" in pass_html
+        assert "viewBox=" in pass_html
+        assert "/admin" not in pass_html
+        assert "Sign out" not in pass_html
+        assert "csrf_token" not in pass_html
+
+        listing = client.get("/admin/credentials")
+        assert listing.status_code == 200
+        assert "Visitor One" in listing.text
+        assert raw_token not in listing.text
+        assert payload not in listing.text
+
+        detail = client.get(f"/admin/credentials/{credential.id}")
+        assert detail.status_code == 200
+        assert credential.fingerprint in detail.text
+        assert raw_token not in detail.text
+
+        invalid = client.post(
+            "/admin/credentials/new",
+            data={
+                "csrf_token": csrf,
+                "name": "Bad",
+                "credential_type": "limited_use",
+                "permitted_access_points": "carport_gate",
+                "valid_from": "",
+                "valid_until": "",
+                "max_uses": "",
+                "recurring_windows": "",
+                "notes": "",
+            },
+        )
+        assert invalid.status_code == 400
+        assert "limited_use credentials require max_uses" in invalid.text
+        assert len(engine.list_credentials(include_revoked=True)) == 1
+
+        engine.redeem(credential.token_hash, "carport_gate")
+        audit_page = client.get("/admin/audit")
+        assert audit_page.status_code == 200
+        assert "Authorised" in audit_page.text
+        assert "Visitor One" in audit_page.text
+        assert raw_token not in audit_page.text
+        filtered = client.get(f"/admin/audit?credential_id={credential.id}&limit=50")
+        assert filtered.status_code == 200
+        assert "Authorised" in filtered.text
+        detail_after = client.get(f"/admin/credentials/{credential.id}")
+        assert "Authorised" in detail_after.text
+
+        revoked = client.post(
+            f"/admin/credentials/{credential.id}/revoke",
+            data={"csrf_token": csrf},
+            follow_redirects=False,
+        )
+        assert revoked.status_code == 303
+        revoked_credential = engine.get_credential(credential.id)
+        assert revoked_credential is not None and revoked_credential.revoked_at is not None
+        hidden = client.get("/admin/credentials")
+        assert "Visitor One" not in hidden.text
+        shown = client.get("/admin/credentials?include_revoked=1")
+        assert "Visitor One" in shown.text
+        assert "Revoked" in shown.text
+
+        toggle_disable = client.post(
+            "/admin/scanner",
+            data={"csrf_token": csrf, "action": "disable"},
+            follow_redirects=False,
+        )
+        assert toggle_disable.status_code == 303
+        assert toggle_disable.headers["location"] == "/admin?notice=scanner_disabled"
+        toggle_enable = client.post(
+            "/admin/scanner",
+            data={"csrf_token": csrf, "action": "enable"},
+            follow_redirects=False,
+        )
+        assert toggle_enable.status_code == 303
+        assert toggle_enable.headers["location"] == "/admin?notice=scanner_enable_failed"
+
+
+def test_credential_creation_form_parses_recurring_windows(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        response = client.post(
+            "/admin/credentials/new",
+            data={
+                "csrf_token": user.csrf_token,
+                "name": "Cleaner",
+                "credential_type": "recurring",
+                "permitted_access_points": "carport_gate",
+                "valid_from": "",
+                "valid_until": "",
+                "max_uses": "5",
+                "recurring_windows": "Mon-Fri 09:00-17:00\nFri 22:00-06:00",
+                "notes": "",
+            },
+        )
+        assert response.status_code == 200
+        credential = application.state.credential_engine.list_credentials()[0]
+        assert credential.credential_type is CredentialType.RECURRING
+        assert credential.max_uses == 5
+        assert len(credential.recurring_windows) == 2
+
+
+def test_unknown_credential_detail_returns_404(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    _user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        response = client.get("/admin/credentials/missing")
+        assert response.status_code == 404
+        assert "Credential not found" in response.text
