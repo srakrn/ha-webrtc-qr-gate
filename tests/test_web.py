@@ -527,6 +527,72 @@ def test_credential_creation_form_parses_recurring_windows(tmp_path: Path) -> No
         assert len(credential.recurring_windows) == 2
 
 
+def test_web_regenerates_credential_qr_and_revokes_old_code(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        engine = application.state.credential_engine
+        issued = engine.create_credential(
+            name="Visitor",
+            credential_type=CredentialType.PERMANENT,
+        )
+        credential_id = issued.credential.id
+        old_token_hash = issued.credential.token_hash
+
+        detail = client.get(f"/admin/credentials/{credential_id}")
+        assert detail.status_code == 200
+        assert f"/admin/credentials/{credential_id}/regenerate" in detail.text
+        assert "Regenerate QR code" in detail.text
+
+        forbidden = client.post(f"/admin/credentials/{credential_id}/regenerate", data={})
+        assert forbidden.status_code == 403
+
+        regenerated = client.post(
+            f"/admin/credentials/{credential_id}/regenerate",
+            data={"csrf_token": user.csrf_token},
+        )
+        assert regenerated.status_code == 200
+        assert "QR code regenerated" in regenerated.text
+        assert "previous qr code" in regenerated.text.lower()
+        assert "data:image/png;base64," in regenerated.text
+        assert "data:text/html;charset=utf-8;base64," in regenerated.text
+        payload_match = re.search(r"sa:v2:[A-Za-z0-9_-]{22,128}", regenerated.text)
+        assert payload_match is not None
+        new_payload = payload_match.group(0)
+        assert new_payload != issued.payload
+        new_token = new_payload.split("sa:v2:", 1)[1]
+
+        loaded = engine.get_credential(credential_id)
+        assert loaded is not None
+        assert loaded.token_hash == token_hash(new_token)
+        assert loaded.token_hash != old_token_hash
+        assert engine.evaluate(old_token_hash).reason is DenialReason.UNKNOWN_CREDENTIAL
+        assert engine.evaluate(loaded.token_hash).authorised is True
+
+        detail_after = client.get(f"/admin/credentials/{credential_id}")
+        assert new_payload not in detail_after.text
+        assert new_token not in detail_after.text
+        listing = client.get("/admin/credentials")
+        assert new_payload not in listing.text
+        assert new_token not in listing.text
+
+        engine.revoke_credential(credential_id)
+        revoked = client.post(
+            f"/admin/credentials/{credential_id}/regenerate",
+            data={"csrf_token": user.csrf_token},
+        )
+        assert revoked.status_code == 400
+        assert "revoked credentials cannot be regenerated" in revoked.text
+
+        missing = client.post(
+            "/admin/credentials/missing/regenerate",
+            data={"csrf_token": user.csrf_token},
+        )
+        assert missing.status_code == 404
+
+
 def test_web_updates_credential_expiry(tmp_path: Path) -> None:
     settings = web_settings(tmp_path)
     application = create_app(settings)

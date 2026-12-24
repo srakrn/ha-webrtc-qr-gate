@@ -28,3 +28,4 @@ This directory contains the project's Architecture Decision Records (ADRs) in th
 | [0015](0015-global-failure-action-budget.md) | Bound failure-action invocations with a persistent global budget | Superseded in part by 0016 |
 | [0016](0016-web-configured-failure-budget.md) | Configure the failure-action budget in the web interface | Accepted |
 | [0017](0017-visitor-pass-png.md) | Phone-sized visitor passes with PNG download | Accepted |
+| [0018](0018-regenerate-qr-credentials.md) | Regenerate QR credentials by rotating token hashes | Accepted |

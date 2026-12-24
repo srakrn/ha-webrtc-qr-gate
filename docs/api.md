@@ -39,8 +39,9 @@ is served. Unauthenticated GETs redirect to login; unauthenticated POSTs return
 | POST | `/admin/scanner` | Toggle scanner supervisor (CSRF) |
 | GET | `/admin/credentials` | List active or all credentials |
 | GET/POST | `/admin/credentials/new` | Create credential; returns one-time QR/pass page (HTML and PNG visitor pass downloads) |
-| GET | `/admin/credentials/{id}` | Credential details and usage history; edit expiry after creation |
+| GET | `/admin/credentials/{id}` | Credential details and usage history; edit expiry or regenerate QR after creation |
 | POST | `/admin/credentials/{id}/revoke` | Revoke credential (CSRF) |
+| POST | `/admin/credentials/{id}/regenerate` | Rotate token and show a new one-time QR/pass (CSRF) |
 | POST | `/admin/credentials/{id}/expiry` | Update credential expiry (CSRF) |
 | POST | `/admin/credentials/{id}/action-set` | Assign action set (CSRF) |
 | GET | `/admin/audit` | Filterable audit log (`credential_id`, `limit`) |

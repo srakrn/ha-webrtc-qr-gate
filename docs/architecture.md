@@ -219,10 +219,11 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
 
 - Server-rendered FastAPI + Jinja2 pages with inline responsive CSS and no
   frontend framework or external assets: dashboard (`/admin`), credentials
-  list/create/revoke/detail (including post-creation expiry editing for
-  non-permanent credentials), one-time created credential page with QR PNG and
-  visitor pass downloads, and filterable audit log (`/admin/audit`). All
-  mutating forms require the per-session CSRF token.
+  list/create/revoke/regenerate/detail (including post-creation expiry editing
+  for non-permanent credentials and token rotation that immediately invalidates
+  old QR codes), one-time created credential page with QR PNG and visitor pass
+  downloads, and filterable audit log (`/admin/audit`). All mutating forms
+  require the per-session CSRF token.
 - OIDC login uses Authorization Code + PKCE S256, signed state/nonce cookie,
   token exchange via `httpx` with `client_secret_basic`, ID-token validation
   against JWKS with asymmetric algorithms only (issuer/audience/expiry/nonce/

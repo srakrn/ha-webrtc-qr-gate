@@ -1285,6 +1285,47 @@ legend {
   color: var(--ink);
 }
 
+.confirm-action {
+  margin-top: 12px;
+}
+
+.confirm-action > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 640;
+  list-style: none;
+  cursor: pointer;
+}
+
+.confirm-action > summary::-webkit-details-marker {
+  display: none;
+}
+
+.confirm-action > summary:hover {
+  background: var(--accent-soft);
+}
+
+.confirm-action[open] > summary {
+  display: none;
+}
+
+.confirm-action form {
+  padding: 13px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+}
+
+.confirm-action form p {
+  margin-bottom: 10px;
+  color: var(--ink);
+}
+
 .create-grid {
   display: grid;
   grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1.2fr);

@@ -42,6 +42,7 @@ from schimudtaccess.credentials import (
     CredentialType,
     CredentialValidationError,
     DenialReason,
+    IssuedCredential,
 )
 from schimudtaccess.db import Database, DatabaseError
 from schimudtaccess.local_auth import LOGIN_WINDOW_SECONDS, LoginRateLimited
@@ -1012,18 +1013,37 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
             ),
             status_code=503,
         )
+    return _render_credential_issued(
+        request,
+        user,
+        issued,
+        action_set_name=available[values["action_set_id"]].name,
+        regenerated=False,
+    )
+
+
+def _render_credential_issued(
+    request: Request,
+    user: SessionUser,
+    issued: IssuedCredential,
+    *,
+    action_set_name: str,
+    regenerated: bool,
+) -> HTMLResponse:
+    settings: Settings = request.app.state.settings
+    credential = issued.credential
     qr_uri = qr_data_uri(issued.payload)
     qr_svg = qr_svg_text(issued.payload)
     qr_svg_uri = qr_svg_data_uri(issued.payload)
     pass_data = VisitorPassData(
-        name=issued.credential.name,
-        valid_from=_localtime_filter(issued.credential.valid_from, settings.timezone),
+        name=credential.name,
+        valid_from=_localtime_filter(credential.valid_from, settings.timezone),
         valid_until=(
-            _localtime_filter(issued.credential.valid_until, settings.timezone)
-            if issued.credential.valid_until is not None
+            _localtime_filter(credential.valid_until, settings.timezone)
+            if credential.valid_until is not None
             else None
         ),
-        max_uses=issued.credential.max_uses,
+        max_uses=credential.max_uses,
         payload=issued.payload,
     )
     pass_html = templates.get_template("pass.html").render(
@@ -1032,21 +1052,20 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
         instructions=VISITOR_PASS_INSTRUCTIONS,
         warning=VISITOR_PASS_WARNING,
     )
-    pass_uri = html_data_uri(pass_html)
-    pass_png_uri = png_data_uri(render_visitor_pass_png(pass_data))
     return _render(
         request,
         "credential_created.html",
         _base_context(
             request,
             user,
-            credential=issued.credential,
-            action_set_name=available[values["action_set_id"]].name,
+            credential=credential,
+            action_set_name=action_set_name,
             payload=issued.payload,
             qr_data_uri=qr_uri,
             qr_svg_data_uri=qr_svg_uri,
-            pass_data_uri=pass_uri,
-            pass_png_data_uri=pass_png_uri,
+            pass_data_uri=html_data_uri(pass_html),
+            pass_png_data_uri=png_data_uri(render_visitor_pass_png(pass_data)),
+            regenerated=regenerated,
         ),
     )
 
@@ -1098,6 +1117,36 @@ async def credential_revoke(
             status_code=503, detail="Credential storage is currently unavailable."
         ) from None
     return _redirect(f"/admin/credentials/{credential_id}?notice=revoked")
+
+
+@router.post("/admin/credentials/{credential_id}/regenerate", response_class=HTMLResponse)
+async def credential_regenerate(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> HTMLResponse:
+    await _form_and_csrf(request, user)
+    engine = _engine(request)
+    try:
+        issued = engine.regenerate_credential(credential_id)
+    except CredentialNotFoundError:
+        raise HTTPException(status_code=404, detail="Credential not found.") from None
+    except CredentialValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    action_set_name = _all_action_set_names(request).get(
+        issued.credential.action_set_id or "", "Not configured"
+    )
+    return _render_credential_issued(
+        request,
+        user,
+        issued,
+        action_set_name=action_set_name or "Not configured",
+        regenerated=True,
+    )
 
 
 @router.post("/admin/credentials/{credential_id}/expiry")

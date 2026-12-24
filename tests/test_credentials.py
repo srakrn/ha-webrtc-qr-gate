@@ -242,6 +242,65 @@ def test_update_valid_until_extends_and_expires_immediately(tmp_path: Path) -> N
     assert expired.reason is DenialReason.EXPIRED
 
 
+def test_regenerate_credential_revokes_old_token_and_keeps_state(tmp_path: Path) -> None:
+    engine, _clock = make_engine(tmp_path)
+    original = engine.create_credential(
+        name="Visitor",
+        credential_type=CredentialType.TEMPORARY,
+        valid_until=T0 + timedelta(days=1),
+        notes="keep me",
+    )
+    rotated = engine.regenerate_credential(original.credential.id)
+
+    assert rotated.token != original.token
+    assert rotated.credential.id == original.credential.id
+    assert rotated.credential.token_hash == token_hash(rotated.token)
+    assert rotated.credential.token_hash != original.credential.token_hash
+    assert rotated.credential.valid_from == original.credential.valid_from
+    assert rotated.credential.valid_until == original.credential.valid_until
+    assert rotated.credential.notes == original.credential.notes
+    assert rotated.credential.use_count == 0
+    assert engine.get_credential(original.credential.id) == rotated.credential
+
+    assert engine.evaluate(original.credential.token_hash).reason is DenialReason.UNKNOWN_CREDENTIAL
+    assert engine.evaluate(rotated.credential.token_hash).authorised is True
+    old_redemption = engine.redeem(original.credential.token_hash)
+    assert old_redemption.decision.reason is DenialReason.UNKNOWN_CREDENTIAL
+    assert old_redemption.decision.credential is None
+    new_redemption = engine.redeem(rotated.credential.token_hash)
+    assert new_redemption.decision.authorised is True
+    assert new_redemption.decision.credential is not None
+    assert new_redemption.decision.credential.use_count == 1
+
+
+def test_regenerate_credential_preserves_usage_limit(tmp_path: Path) -> None:
+    engine, _clock = make_engine(tmp_path)
+    limited = engine.create_credential(
+        name="One time",
+        credential_type=CredentialType.LIMITED_USE,
+        max_uses=1,
+    )
+    first = engine.redeem(limited.credential.token_hash)
+    assert first.decision.authorised is True
+
+    rotated = engine.regenerate_credential(limited.credential.id)
+    assert rotated.credential.use_count == 1
+    assert engine.evaluate(rotated.credential.token_hash).reason is DenialReason.USAGE_LIMIT_REACHED
+
+
+def test_regenerate_credential_rejects_missing_and_revoked(tmp_path: Path) -> None:
+    engine, _clock = make_engine(tmp_path)
+    with pytest.raises(CredentialNotFoundError):
+        engine.regenerate_credential("missing")
+
+    revoked = engine.create_credential(
+        name="Revoked", credential_type=CredentialType.PERMANENT
+    ).credential
+    engine.revoke_credential(revoked.id)
+    with pytest.raises(CredentialValidationError, match="revoked credentials"):
+        engine.regenerate_credential(revoked.id)
+
+
 def test_update_valid_until_handles_optional_and_unsupported_credentials(
     tmp_path: Path,
 ) -> None:

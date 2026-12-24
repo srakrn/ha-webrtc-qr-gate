@@ -229,6 +229,37 @@ class CredentialEngine:
         except (DatabaseError, sqlite3.Error) as exc:
             raise CredentialStoreError("failed to revoke credential") from exc
 
+    def regenerate_credential(self, credential_id: str) -> IssuedCredential:
+        """Replace a credential's token so the previous QR code stops working."""
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                row = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                if row is None:
+                    raise CredentialNotFoundError(credential_id)
+                current = _row_to_credential(row)
+                if current.revoked_at is not None:
+                    raise CredentialValidationError("revoked credentials cannot be regenerated")
+                token = self._token_factory()
+                if not is_valid_token(token):
+                    raise CredentialValidationError("token generator produced an invalid token")
+                conn.execute(
+                    "UPDATE credentials SET token_hash = ? WHERE id = ?",
+                    (token_hash(token), credential_id),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                assert updated is not None
+                return IssuedCredential(credential=_row_to_credential(updated), token=token)
+        except CredentialNotFoundError:
+            raise
+        except (CredentialValidationError, DatabaseError, sqlite3.Error) as exc:
+            if isinstance(exc, CredentialValidationError):
+                raise
+            raise CredentialStoreError("failed to regenerate credential") from exc
+
     def update_valid_until(self, credential_id: str, valid_until: datetime | None) -> Credential:
         """Change when an existing credential expires without replacing its token."""
         now = self._now()
