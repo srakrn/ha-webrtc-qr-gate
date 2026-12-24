@@ -513,3 +513,12 @@ def test_unknown_credential_detail_returns_404(tmp_path: Path) -> None:
         response = client.get("/admin/credentials/missing")
         assert response.status_code == 404
         assert "Credential not found" in response.text
+
+
+def test_web_stylesheet_is_served(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/static/app.css")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/css")
+        assert "--accent" in response.text

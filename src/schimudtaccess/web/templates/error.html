@@ -1,9 +1,12 @@
 {% extends "base.html" %}
 {% block title %}{{ status_code }} — SchimudtACCESS{% endblock %}
 {% block content %}
-<div class="card form-narrow">
-  <h1>{{ title }}</h1>
+<section class="auth-card error-page" aria-labelledby="error-title">
+  <p class="status-code">{{ status_code }}</p>
+  <h1 id="error-title">{{ title }}</h1>
   <p>{{ detail }}</p>
-  <p><a href="/admin">Return to dashboard</a></p>
-</div>
+  <div class="actions">
+    <a class="button" href="/admin">Return to dashboard</a>
+  </div>
+</section>
 {% endblock %}

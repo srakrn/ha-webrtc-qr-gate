@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+from collections.abc import Iterable
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -13,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -51,20 +53,77 @@ logger = logging.getLogger(__name__)
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_CREDENTIAL_TYPE_LABELS = {
+    "permanent": "Permanent",
+    "temporary": "Temporary",
+    "single_use": "Single use",
+    "limited_use": "Limited uses",
+    "recurring": "Recurring",
+}
+_DENIAL_REASON_LABELS = {
+    "unknown_credential": "Unknown credential",
+    "revoked": "Revoked",
+    "not_yet_valid": "Not yet valid",
+    "expired": "Expired",
+    "usage_limit_reached": "Usage limit reached",
+    "access_point_not_permitted": "Access point not permitted",
+    "outside_schedule": "Outside schedule",
+    "engine_unavailable": "Credential storage unavailable",
+    "gate_not_closed": "Gate not closed",
+    "gate_state_unknown": "Gate state unknown",
+    "gate_state_unavailable": "Gate state unavailable",
+}
+_GATE_RESULT_LABELS = {
+    "cancelled": "Not sent",
+    "submitted": "Sent",
+    "failed": "Failed",
+    "ambiguous": "Outcome unknown",
+}
+
+
 def _localtime_filter(value: object, timezone_name: str) -> str:
     if value is None:
         return "—"
     if not isinstance(value, datetime):
         return str(value)
     try:
-        return value.astimezone(ZoneInfo(timezone_name)).strftime("%Y-%m-%d %H:%M:%S %Z")
+        return value.astimezone(ZoneInfo(timezone_name)).strftime("%d %b %Y, %H:%M")
     except (ValueError, KeyError):
         return value.isoformat()
 
 
+def _weekdays_filter(value: object) -> str:
+    if not isinstance(value, Iterable):
+        return str(value)
+    days = sorted({day for day in value if isinstance(day, int) and 0 <= day <= 6})
+    return ", ".join(_WEEKDAYS[day] for day in days) or "—"
+
+
+def _label_filter(value: object, labels: dict[str, str]) -> str:
+    raw = str(value) if value is not None else ""
+    return labels.get(raw, raw.replace("_", " ").capitalize() or "—")
+
+
 templates.env.filters["localtime"] = _localtime_filter
+templates.env.filters["weekdays"] = _weekdays_filter
+templates.env.filters["credential_type_label"] = lambda value: _label_filter(
+    value, _CREDENTIAL_TYPE_LABELS
+)
+templates.env.filters["denial_reason_label"] = lambda value: _label_filter(
+    value, _DENIAL_REASON_LABELS
+)
+templates.env.filters["gate_result_label"] = lambda value: _label_filter(value, _GATE_RESULT_LABELS)
+templates.env.filters["gate_controller_label"] = lambda value: {
+    "home_assistant": "Home Assistant",
+    "mock": "Mock controller",
+}.get(str(value), str(value))
 
 router = APIRouter()
+
+_STATIC_DIR = Path(__file__).parent / "static"
+static_files = StaticFiles(directory=str(_STATIC_DIR))
+
 
 _NOTICE_MESSAGES = {
     "scanner_enabled": "Scanner enabled.",

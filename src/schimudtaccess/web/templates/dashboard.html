@@ -1,136 +1,174 @@
 {% extends "base.html" %}
 {% block title %}Dashboard — SchimudtACCESS{% endblock %}
 {% block content %}
-<h1>Dashboard</h1>
+<header class="page-header">
+  <div>
+    <h1>Dashboard</h1>
+    <p class="page-intro">Monitor the gate scanner and the latest access attempts.</p>
+  </div>
+  <div class="page-actions">
+    <a class="button" href="/admin/credentials/new">Create credential</a>
+  </div>
+</header>
+
 {% if dry_run %}
-<div class="alert notice">Dry-run mode is enabled: credentials are evaluated but the gate is never actuated.</div>
+<div class="banner warning" role="status">
+  <strong>Dry-run mode is enabled.</strong>
+  Credentials are evaluated, but the gate will not open.
+</div>
 {% endif %}
 
-<div class="grid">
-  <section class="card">
-    <h2>Scanner</h2>
-    <p class="stat">
-      {% if snapshot.scanner_running and not snapshot.scanner_enabled %}
-        <span class="badge warn">Stopping</span>
-      {% elif snapshot.scanner_running %}
-        <span class="badge">Running</span>
-      {% else %}
-        <span class="badge bad">Stopped</span>
-      {% endif %}
-    </p>
-    <p>Processing rate: <strong>{{ "%.2f"|format(snapshot.scanner_fps) }} FPS</strong></p>
-    <p>Last successful scan: {{ snapshot.last_scan_at | localtime(timezone_name) }}</p>
-    <p class="muted">Controller: {{ gate_controller }} &middot; Dry run: {{ "yes" if dry_run else "no" }}</p>
-    <form method="post" action="/admin/scanner" class="actions">
-      <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
-      {% if snapshot.scanner_enabled %}
-        <input type="hidden" name="action" value="disable">
-        <button type="submit" class="secondary">Disable scanner</button>
-      {% elif not snapshot.scanner_running %}
-        <input type="hidden" name="action" value="enable">
-        <button type="submit">Enable scanner</button>
-      {% endif %}
-    </form>
-  </section>
-
-  <section class="card">
-    <h2>Camera stream</h2>
-    <p class="stat">
-      {% if snapshot.camera_stream_available %}
-        <span class="badge">Connected</span>
-      {% else %}
-        <span class="badge bad">Offline</span>
-      {% endif %}
-    </p>
-    <p class="muted">Consumes go2rtc RTSP only; frames are never persisted.</p>
-  </section>
-
-  <section class="card">
-    <h2>Home Assistant</h2>
-    <p class="stat">
-      {% if snapshot.ha_connected %}
-        <span class="badge">Connected</span>
-      {% elif snapshot.ha_connected is none %}
-        <span class="badge warn">Unknown</span>
-      {% else %}
-        <span class="badge bad">Unavailable</span>
-      {% endif %}
-    </p>
-    <p class="muted">Gate commands use explicit open only; the gate is never closed automatically.</p>
-  </section>
-
-  <section class="card">
-    <h2>Service health</h2>
-    <p class="stat">
-      {% if snapshot.service_healthy %}
-        <span class="badge">Healthy</span>
-      {% else %}
-        <span class="badge bad">Needs attention</span>
-      {% endif %}
-    </p>
-    <p class="muted">Failures in credential storage or gate safety checks fail closed.</p>
-  </section>
-
-  <section class="card">
-    <h2>Access counters</h2>
-    <p>Successful (authorised): <strong>{{ snapshot.total_successful_accesses }}</strong></p>
-    <p>Denied: <strong>{{ snapshot.total_denied_accesses }}</strong></p>
-    <p>Last authorised: {{ snapshot.last_authorised_access_at | localtime(timezone_name) }}</p>
-    <p>Last denied: {{ snapshot.last_denied_access_at | localtime(timezone_name) }}</p>
-    <p>Last confirmed gate opening: {{ snapshot.last_gate_confirmed_at | localtime(timezone_name) }}</p>
-    <p>Active credentials: <strong>{{ active_credential_count }}</strong></p>
-  </section>
-
-  <section class="card">
-    <h2>System resources</h2>
-    <p>Process RSS (max): <strong>{{ resources.process_max_rss_mib }} MiB</strong></p>
-    <p>Process CPU time: {{ resources.process_cpu_seconds }} s</p>
-    <p>Host load: {{ resources.host_load_1m if resources.host_load_1m is not none else "n/a" }} /
-      {{ resources.host_load_5m if resources.host_load_5m is not none else "n/a" }} /
-      {{ resources.host_load_15m if resources.host_load_15m is not none else "n/a" }}</p>
-  </section>
-</div>
-
-<section class="card">
-  <h2>Recent access events</h2>
-  {% if events %}
-  <div class="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Time</th>
-          <th>Credential</th>
-          <th>Result</th>
-          <th>Denial reason</th>
-          <th>Gate command</th>
-          <th>Gate confirmed</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for event in events %}
-        <tr>
-          <td>{{ event.timestamp | localtime(timezone_name) }}</td>
-          <td>
-            {% if event.credential_id %}
-              <a href="/admin/credentials/{{ event.credential_id }}">{{ credential_names.get(event.credential_id, event.credential_id) }}</a>
-            {% else %}
-              <span class="muted">unknown ({{ event.credential_fingerprint }})</span>
-            {% endif %}
-          </td>
-          <td>
-            {% if event.authorised %}<span class="badge">Authorised</span>{% else %}<span class="badge bad">Denied</span>{% endif %}
-          </td>
-          <td>{{ event.denial_reason.value if event.denial_reason else "—" }}</td>
-          <td>{{ event.gate_command_result or "—" }}</td>
-          <td>{{ event.gate_confirmed_at | localtime(timezone_name) }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+<dl class="summary-strip" aria-label="Access summary">
+  <div class="summary-item">
+    <dt>Authorised</dt>
+    <dd>{{ snapshot.total_successful_accesses }}</dd>
   </div>
-  {% else %}
-    <p class="muted">No access events recorded yet.</p>
-  {% endif %}
-  <p><a href="/admin/audit">View full audit log</a></p>
-</section>
+  <div class="summary-item">
+    <dt>Denied</dt>
+    <dd>{{ snapshot.total_denied_accesses }}</dd>
+  </div>
+  <div class="summary-item">
+    <dt>Credentials</dt>
+    <dd>{{ active_credential_count }}</dd>
+  </div>
+  <div class="summary-item">
+    <dt>Last authorised</dt>
+    <dd class="text-small">{{ snapshot.last_authorised_access_at | localtime(timezone_name) }}</dd>
+  </div>
+</dl>
+
+<div class="dashboard-grid">
+  <section aria-labelledby="recent-events-title">
+    <div class="section-heading">
+      <h2 id="recent-events-title">Recent access</h2>
+      <a class="section-link" href="/admin/audit">View audit log</a>
+    </div>
+    <div class="surface">
+      {% if events %}
+      <div class="table-wrap">
+        <table class="responsive-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Credential</th>
+              <th>Result</th>
+              <th>Reason</th>
+              <th>Gate</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for event in events %}
+            <tr>
+              <td data-label="Time" class="nowrap num">{{ event.timestamp | localtime(timezone_name) }}</td>
+              <td data-label="Credential">
+                {% if event.credential_id %}
+                  <a class="row-title" href="/admin/credentials/{{ event.credential_id }}">{{ credential_names.get(event.credential_id, event.credential_id) }}</a>
+                {% else %}
+                  <span class="muted">Unknown credential</span>
+                  <span class="cell-secondary mono">{{ event.credential_fingerprint }}</span>
+                {% endif %}
+              </td>
+              <td data-label="Result">
+                {% if event.authorised %}<span class="result good">Authorised</span>{% else %}<span class="result bad">Denied</span>{% endif %}
+              </td>
+              <td data-label="Reason">{{ event.denial_reason | denial_reason_label if event.denial_reason else "—" }}</td>
+              <td data-label="Gate">{{ event.gate_command_result | gate_result_label }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty-state">
+        <h3>No access attempts yet</h3>
+        <p>Authorised and denied attempts will appear here after a QR code is scanned.</p>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <aside class="rail" aria-label="System status">
+    <section class="rail-section" aria-labelledby="scanner-title">
+      <h2 class="rail-heading" id="scanner-title">Scanner</h2>
+      {% if snapshot.scanner_running and not snapshot.scanner_enabled %}
+      <p class="scanner-state state-warn"><span class="status-dot warn"></span>Stopping</p>
+      <dl class="rail-meta">
+        <div><dt>Processing</dt><dd class="num">{{ "%.2f"|format(snapshot.scanner_fps) }} FPS</dd></div>
+        <div><dt>Last code read</dt><dd>{{ snapshot.last_scan_at | localtime(timezone_name) }}</dd></div>
+      </dl>
+      <p class="help">Waiting for the scanner worker to stop.</p>
+      {% elif snapshot.scanner_running %}
+      <p class="scanner-state state-good"><span class="status-dot good"></span>Running</p>
+      <dl class="rail-meta">
+        <div><dt>Processing</dt><dd class="num">{{ "%.2f"|format(snapshot.scanner_fps) }} FPS</dd></div>
+        <div><dt>Last code read</dt><dd>{{ snapshot.last_scan_at | localtime(timezone_name) }}</dd></div>
+      </dl>
+      {% elif snapshot.scanner_enabled %}
+      <p class="scanner-state state-warn"><span class="status-dot warn"></span>Starting</p>
+      <p class="help">The scanner has been enabled but is not processing frames yet.</p>
+      {% else %}
+      <p class="scanner-state state-neutral"><span class="status-dot"></span>Stopped</p>
+      <p class="help">QR codes are not being read while the scanner is stopped.</p>
+      {% endif %}
+
+      <form method="post" action="/admin/scanner" class="actions">
+        <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+        {% if snapshot.scanner_enabled %}
+          <input type="hidden" name="action" value="disable">
+          <button type="submit" class="secondary">Disable scanner</button>
+        {% elif not snapshot.scanner_running %}
+          <input type="hidden" name="action" value="enable">
+          <button type="submit">Enable scanner</button>
+        {% endif %}
+      </form>
+    </section>
+
+    <section class="rail-section" aria-labelledby="system-title">
+      <h2 class="rail-heading" id="system-title">System</h2>
+      <dl class="state-list">
+        <div>
+          <dt>Camera</dt>
+          <dd>
+            {% if snapshot.camera_stream_available %}<span class="status-dot good"></span><span class="state-good">Connected</span>
+            {% elif snapshot.scanner_enabled %}<span class="status-dot bad"></span><span class="state-bad">Offline</span>
+            {% else %}<span class="status-dot"></span><span class="state-neutral">Not in use</span>{% endif %}
+          </dd>
+        </div>
+        <div>
+          <dt>Home Assistant</dt>
+          <dd>
+            {% if snapshot.ha_connected %}<span class="status-dot good"></span><span class="state-good">Connected</span>
+            {% elif snapshot.ha_connected is none %}<span class="status-dot"></span><span class="state-neutral">Not reported</span>
+            {% else %}<span class="status-dot bad"></span><span class="state-bad">Unavailable</span>{% endif %}
+          </dd>
+        </div>
+        <div>
+          <dt>Service</dt>
+          <dd>
+            {% if snapshot.service_healthy %}<span class="status-dot good"></span><span class="state-good">Operational</span>
+            {% else %}<span class="status-dot bad"></span><span class="state-bad">Needs attention</span>{% endif %}
+          </dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="rail-section" aria-labelledby="recent-activity-title">
+      <h2 class="rail-heading" id="recent-activity-title">Activity</h2>
+      <dl class="rail-meta">
+        <div><dt>Last denied</dt><dd>{{ snapshot.last_denied_access_at | localtime(timezone_name) }}</dd></div>
+        <div><dt>Last gate opening</dt><dd>{{ snapshot.last_gate_confirmed_at | localtime(timezone_name) }}</dd></div>
+      </dl>
+    </section>
+
+    <details class="disclosure">
+      <summary>Diagnostics</summary>
+      <dl class="diagnostics">
+        <div><dt>Gate controller</dt><dd>{{ gate_controller | gate_controller_label }}</dd></div>
+        <div><dt>Process memory</dt><dd class="num">{{ resources.process_max_rss_mib }} MiB</dd></div>
+        <div><dt>Process CPU time</dt><dd class="num">{{ resources.process_cpu_seconds }} s</dd></div>
+        <div><dt>Host load</dt><dd class="num">{{ resources.host_load_1m if resources.host_load_1m is not none else "n/a" }} / {{ resources.host_load_5m if resources.host_load_5m is not none else "n/a" }} / {{ resources.host_load_15m if resources.host_load_15m is not none else "n/a" }}</dd></div>
+      </dl>
+    </details>
+  </aside>
+</div>
 {% endblock %}

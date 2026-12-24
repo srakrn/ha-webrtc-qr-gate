@@ -23,7 +23,7 @@ from schimudtaccess.publisher import (
 )
 from schimudtaccess.runtime import RuntimeState
 from schimudtaccess.supervisor import ScannerSupervisor
-from schimudtaccess.web.routes import install_error_handlers, router
+from schimudtaccess.web.routes import install_error_handlers, router, static_files
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +176,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.router.lifespan_context = lifespan
     app.include_router(router)
+    app.mount("/static", static_files, name="static")
     install_error_handlers(app)
 
     @app.get("/healthz")

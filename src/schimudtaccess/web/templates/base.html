@@ -4,159 +4,88 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}SchimudtACCESS{% endblock %}</title>
-  <style>
-    :root {
-      color-scheme: light dark;
-      --bg: #f6f7f9;
-      --panel: #ffffff;
-      --text: #18212b;
-      --muted: #5b6775;
-      --border: #d9e0e7;
-      --accent: #0b6e4f;
-      --accent-soft: #e4f3ec;
-      --danger: #a4232f;
-      --danger-soft: #fbe8ea;
-      --warn: #8a5a00;
-      --warn-soft: #fff4d6;
-    }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #11161c;
-        --panel: #1a222c;
-        --text: #e8eef4;
-        --muted: #a0adba;
-        --border: #2d3a48;
-        --accent: #55c9a0;
-        --accent-soft: #173a30;
-        --danger: #ff8a96;
-        --danger-soft: #3d1d23;
-        --warn: #ffd27a;
-        --warn-soft: #3a3017;
-      }
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.45;
-    }
-    a { color: var(--accent); }
-    .topbar {
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-      padding: 0.75rem 1rem;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.75rem;
-    }
-    .brand { font-weight: 700; text-decoration: none; color: var(--text); font-size: 1.05rem; }
-    nav { display: flex; flex-wrap: wrap; gap: 0.75rem; flex: 1; }
-    nav a { text-decoration: none; color: var(--muted); }
-    nav a:hover { color: var(--text); }
-    .user { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; color: var(--muted); }
-    .user form { margin: 0; }
-    .container { max-width: 1100px; margin: 0 auto; padding: 1rem; }
-    h1 { margin: 0 0 0.75rem; font-size: 1.5rem; }
-    h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
-    p { margin: 0.35rem 0; }
-    .muted { color: var(--muted); }
-    .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 1rem;
-      margin-bottom: 1rem;
-      overflow-wrap: anywhere;
-    }
-    .stat { font-size: 1.25rem; font-weight: 650; }
-    .badge {
-      display: inline-block;
-      padding: 0.1rem 0.5rem;
-      border-radius: 999px;
-      font-size: 0.8rem;
-      font-weight: 600;
-      background: var(--accent-soft);
-      color: var(--accent);
-    }
-    .badge.bad { background: var(--danger-soft); color: var(--danger); }
-    .badge.warn { background: var(--warn-soft); color: var(--warn); }
-    .alert { padding: 0.75rem 1rem; border-radius: 8px; margin-bottom: 1rem; border: 1px solid var(--border); }
-    .alert.error { background: var(--danger-soft); color: var(--danger); }
-    .alert.notice { background: var(--accent-soft); color: var(--accent); }
-    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
-    th, td { text-align: left; padding: 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; }
-    .table-wrap { overflow-x: auto; }
-    label { display: block; font-weight: 600; margin: 0.75rem 0 0.25rem; }
-    input, select, textarea {
-      width: 100%;
-      padding: 0.5rem;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--panel);
-      color: var(--text);
-      font: inherit;
-    }
-    textarea { min-height: 5rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    input[type="checkbox"], input[type="submit"], button { width: auto; }
-    button, .button {
-      display: inline-block;
-      padding: 0.5rem 0.85rem;
-      border-radius: 6px;
-      border: 1px solid var(--accent);
-      background: var(--accent);
-      color: #fff;
-      font: inherit;
-      font-weight: 600;
-      text-decoration: none;
-      cursor: pointer;
-    }
-    .button.secondary, button.secondary {
-      background: transparent;
-      color: var(--accent);
-    }
-    button.danger, .button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
-    .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
-    .actions form { margin: 0; }
-    code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
-    .payload { display: block; padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; word-break: break-all; }
-    .qr { width: 148px; max-width: 100%; height: auto; image-rendering: pixelated; background: #fff; padding: 0.4rem; border-radius: 8px; }
-    .form-narrow { max-width: 680px; }
-    .help { color: var(--muted); font-size: 0.85rem; margin-top: 0.2rem; }
-    footer { max-width: 1100px; margin: 0 auto; padding: 0 1rem 2rem; color: var(--muted); font-size: 0.8rem; }
-  </style>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+  {% block head %}{% endblock %}
 </head>
-<body>
-  <header class="topbar">
-    <a class="brand" href="/admin">SchimudtACCESS</a>
-    {% if user %}
-    <nav>
-      <a href="/admin">Dashboard</a>
-      <a href="/admin/scanner/lens">Lens correction</a>
-      <a href="/admin/credentials">Credentials</a>
-      <a href="/admin/credentials/new">New credential</a>
-      <a href="/admin/audit">Audit log</a>
-    </nav>
-    <div class="user">
-      <span>{{ user.name }}{% if user.email %} ({{ user.email }}){% endif %}</span>
-      <form method="post" action="/auth/logout">
-        <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
-        <button type="submit" class="secondary">Sign out</button>
-      </form>
+{% macro navigation(current_path) %}
+  <div class="nav-group">
+    <p class="nav-heading" id="access-navigation">Access</p>
+    <div class="nav-links" aria-labelledby="access-navigation">
+      <a class="nav-link" href="/admin"{% if current_path == "/admin" %} aria-current="page"{% endif %}>Dashboard</a>
+      <a class="nav-link" href="/admin/credentials"{% if current_path.startswith("/admin/credentials") %} aria-current="page"{% endif %}>Credentials</a>
+      <a class="nav-link" href="/admin/audit"{% if current_path.startswith("/admin/audit") %} aria-current="page"{% endif %}>Audit log</a>
     </div>
+  </div>
+  <div class="nav-group">
+    <p class="nav-heading" id="configuration-navigation">Configuration</p>
+    <div class="nav-links" aria-labelledby="configuration-navigation">
+      <a class="nav-link" href="/admin/scanner/lens"{% if current_path.startswith("/admin/scanner/lens") %} aria-current="page"{% endif %}>Lens correction</a>
+    </div>
+  </div>
+{% endmacro %}
+{% set current_path = request.url.path if request else "" %}
+<body class="{% block body_class %}{% endblock %}">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="{{ 'app-shell' if user else 'public-shell' }}">
+    {% if user %}
+    <aside class="sidebar">
+      <a class="brand" href="/admin">Schimudt<span>ACCESS</span></a>
+      <a class="button sidebar-cta" href="/admin/credentials/new">Create credential</a>
+      <nav class="sidebar-nav" aria-label="Primary navigation">
+        {{ navigation(current_path) }}
+      </nav>
+      <div class="sidebar-account">
+        <p class="account-name">{{ user.name }}</p>
+        {% if user.email %}<p class="account-email">{{ user.email }}</p>{% endif %}
+        <form method="post" action="/auth/logout">
+          <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+          <button type="submit" class="secondary small">Sign out</button>
+        </form>
+      </div>
+    </aside>
     {% endif %}
-  </header>
-  <main class="container">
-    {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
-    {% if notice %}<div class="alert notice" role="status">{{ notice }}</div>{% endif %}
-    {% block content %}{% endblock %}
-  </main>
-  <footer>
-    SchimudtACCESS administration. Keep this interface on the LAN/VPN; static QR credentials are bearer credentials.
-  </footer>
+
+    <div class="{{ 'workspace' if user else 'public-column' }}">
+      {% if user %}
+      <header class="mobile-header">
+        <a class="brand" href="/admin">Schimudt<span>ACCESS</span></a>
+        <details class="menu-drawer">
+          <summary>Menu</summary>
+          <nav class="mobile-menu" aria-label="Mobile navigation">
+            <a class="button small" href="/admin/credentials/new">Create credential</a>
+            <div class="sidebar-nav">
+              {{ navigation(current_path) }}
+            </div>
+            <div class="mobile-account">
+              <p><strong>{{ user.name }}</strong></p>
+              {% if user.email %}<p class="muted">{{ user.email }}</p>{% endif %}
+              <form method="post" action="/auth/logout">
+                <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+                <button type="submit" class="secondary small">Sign out</button>
+              </form>
+            </div>
+          </nav>
+        </details>
+      </header>
+      {% else %}
+      <header class="public-header">
+        <a class="brand" href="/">Schimudt<span>ACCESS</span></a>
+      </header>
+      {% endif %}
+
+      <main id="main" class="page{{ '' if user else ' public-page' }}">
+        {% if error %}<div class="banner error" role="alert"><strong>Could not complete that action.</strong> {{ error }}</div>{% endif %}
+        {% if notice %}<div class="banner notice" role="status">{{ notice }}</div>{% endif %}
+        {% block content %}{% endblock %}
+      </main>
+      {% if user %}
+      <footer class="site-footer">
+        Keep this interface on the LAN or VPN. QR codes and visitor passes work as keys.
+      </footer>
+      {% endif %}
+    </div>
+  </div>
+  {% block scripts %}{% endblock %}
 </body>
 </html>

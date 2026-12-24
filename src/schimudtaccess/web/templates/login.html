@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Sign in — SchimudtACCESS{% endblock %}
 {% block content %}
-<div class="card form-narrow">
-  <h1>Administration sign-in</h1>
+<section class="auth-card" aria-labelledby="login-title">
+  <h1 id="login-title">Administration sign-in</h1>
   {% if not configured %}
     <p>OIDC authentication is not configured, so the administration interface is disabled.</p>
-    <p class="muted">Set the following environment variables before using the admin interface:</p>
-    <ul class="muted">
+    <p>Set these environment variables before using the admin interface:</p>
+    <ul>
       <li><code>SCHIMUDTACCESS_OIDC_ISSUER</code></li>
       <li><code>SCHIMUDTACCESS_OIDC_CLIENT_ID</code></li>
       <li><code>SCHIMUDTACCESS_OIDC_CLIENT_SECRET</code></li>
@@ -14,13 +14,12 @@
       <li><code>SCHIMUDTACCESS_OIDC_ADMIN_GROUP</code></li>
       <li><code>SCHIMUDTACCESS_SESSION_SECRET</code> (at least 32 characters)</li>
     </ul>
-    <p class="muted">Use the existing mySchimudt identity-provider client workflow; do not invent client secrets or group names in configuration files.</p>
+    <p>Use the existing mySchimudt identity-provider client workflow. Do not invent client secrets or group names in configuration files.</p>
   {% else %}
-    {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
     <p>Sign in with your mySchimudt account. Access is restricted to members of the configured administrator group.</p>
     <div class="actions">
       <a class="button" href="/auth/login?next={{ next_path | urlencode }}">Sign in with mySchimudt</a>
     </div>
   {% endif %}
-</div>
+</section>
 {% endblock %}

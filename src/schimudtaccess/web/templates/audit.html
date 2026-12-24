@@ -1,25 +1,39 @@
 {% extends "base.html" %}
 {% block title %}Audit log — SchimudtACCESS{% endblock %}
 {% block content %}
-<h1>Audit log</h1>
-<section class="card">
-  <form method="get" action="/admin/audit" class="actions">
-    <label for="credential_id" style="margin:0;">Credential</label>
-    <select id="credential_id" name="credential_id" style="width:auto; min-width:14rem;">
-      <option value="">All credentials</option>
-      {% for credential in credentials %}
-      <option value="{{ credential.id }}" {% if selected_credential_id == credential.id %}selected{% endif %}>{{ credential.name }}</option>
-      {% endfor %}
-    </select>
-    <label for="limit" style="margin:0;">Limit</label>
-    <input id="limit" name="limit" type="number" min="1" max="500" value="{{ limit }}" style="width:6rem;">
+<header class="page-header">
+  <div>
+    <h1>Audit log</h1>
+    <p class="page-intro">Every authorised and denied access attempt, newest first.</p>
+  </div>
+</header>
+
+<section class="surface filter-panel" aria-label="Audit filters">
+  <form method="get" action="/admin/audit" class="filter-form">
+    <div class="field">
+      <label for="credential_id">Credential</label>
+      <select id="credential_id" name="credential_id">
+        <option value="">All credentials</option>
+        {% for credential in credentials %}
+        <option value="{{ credential.id }}" {% if selected_credential_id == credential.id %}selected{% endif %}>{{ credential.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="limit">Show</label>
+      <input id="limit" name="limit" type="number" min="1" max="500" value="{{ limit }}">
+    </div>
     <button type="submit">Filter</button>
+    {% if selected_credential_id %}
+    <a class="button quiet small" href="/admin/audit">Clear filter</a>
+    {% endif %}
   </form>
 </section>
-<section class="card">
+
+<section class="surface" aria-label="Audit events">
   {% if events %}
   <div class="table-wrap">
-    <table>
+    <table class="responsive-table">
       <thead>
         <tr>
           <th>ID</th>
@@ -27,36 +41,44 @@
           <th>Credential</th>
           <th>Access point</th>
           <th>Result</th>
-          <th>Denial reason</th>
-          <th>Gate command</th>
+          <th>Reason</th>
+          <th>Gate</th>
           <th>Gate confirmed</th>
         </tr>
       </thead>
       <tbody>
         {% for event in events %}
         <tr>
-          <td>{{ event.id }}</td>
-          <td>{{ event.timestamp | localtime(timezone_name) }}</td>
-          <td>
+          <td data-label="ID" class="num muted">{{ event.id }}</td>
+          <td data-label="Time" class="nowrap num">{{ event.timestamp | localtime(timezone_name) }}</td>
+          <td data-label="Credential">
             {% if event.credential_id %}
-              <a href="/admin/credentials/{{ event.credential_id }}">{{ credential_names.get(event.credential_id, event.credential_id) }}</a>
-              <br><span class="muted mono">{{ event.credential_fingerprint }}</span>
+              <div class="cell-stack">
+                <a class="row-title" href="/admin/credentials/{{ event.credential_id }}">{{ credential_names.get(event.credential_id, event.credential_id) }}</a>
+                <span class="cell-secondary mono">{{ event.credential_fingerprint }}</span>
+              </div>
             {% else %}
-              <span class="muted">unknown<br>{{ event.credential_fingerprint }}</span>
+              <div class="cell-stack">
+                <span class="muted">Unknown credential</span>
+                <span class="cell-secondary mono">{{ event.credential_fingerprint }}</span>
+              </div>
             {% endif %}
           </td>
-          <td>{{ event.access_point }}</td>
-          <td>{% if event.authorised %}<span class="badge">Authorised</span>{% else %}<span class="badge bad">Denied</span>{% endif %}</td>
-          <td>{{ event.denial_reason.value if event.denial_reason else "—" }}</td>
-          <td>{{ event.gate_command_result or "—" }}</td>
-          <td>{{ event.gate_confirmed_at | localtime(timezone_name) }}</td>
+          <td data-label="Access point">{{ event.access_point }}</td>
+          <td data-label="Result">{% if event.authorised %}<span class="result good">Authorised</span>{% else %}<span class="result bad">Denied</span>{% endif %}</td>
+          <td data-label="Reason">{{ event.denial_reason | denial_reason_label if event.denial_reason else "—" }}</td>
+          <td data-label="Gate">{{ event.gate_command_result | gate_result_label }}</td>
+          <td data-label="Confirmed" class="nowrap num">{{ event.gate_confirmed_at | localtime(timezone_name) }}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
   {% else %}
-    <p class="muted">No audit events match the filter.</p>
+  <div class="empty-state">
+    <h3>No audit events found</h3>
+    <p>{% if selected_credential_id %}No events match this credential. <a href="/admin/audit">Show all credentials</a>.{% else %}Access attempts will appear here after the scanner processes a QR code.{% endif %}</p>
+  </div>
   {% endif %}
 </section>
 {% endblock %}
