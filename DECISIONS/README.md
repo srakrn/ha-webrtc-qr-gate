@@ -21,3 +21,4 @@ This directory contains the project's Architecture Decision Records (ADRs) in th
 | [0008](0008-phase-3-gate-control-and-mqtt.md) | Phase 3 gate control, access flow and MQTT integration | Accepted |
 | [0009](0009-phase-4-admin-ui-oidc.md) | Phase 4 server-rendered admin UI and OIDC authentication | Accepted |
 | [0010](0010-compact-v2-qr-payload.md) | Compact v2 QR payload and lower-density QR rendering | Accepted |
+| [0011](0011-admin-lens-calibration.md) | Admin lens calibration and local still preview | Accepted |

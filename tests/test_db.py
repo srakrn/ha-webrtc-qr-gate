@@ -20,14 +20,14 @@ def table_names(path: Path) -> set[str]:
 def test_migrate_creates_schema_and_is_idempotent(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
 
-    assert database.migrate() == (1, 2)
+    assert database.migrate() == (1, 2, 3)
     assert database.migrate() == ()
-    assert database.schema_versions() == (1, 2)
+    assert database.schema_versions() == (1, 2, 3)
 
     reopened = Database(tmp_path / "state.db")
     assert reopened.migrate() == ()
     names = table_names(tmp_path / "state.db")
-    assert {"schema_migrations", "credentials", "audit_events"} <= names
+    assert {"schema_migrations", "credentials", "audit_events", "scanner_lens_correction"} <= names
 
 
 def test_migrate_rejects_unknown_newer_migration(tmp_path: Path) -> None:
@@ -50,7 +50,7 @@ def test_unavailable_database_raises(tmp_path: Path) -> None:
         database.connect()
 
 
-def test_v1_database_upgrades_to_v2_preserving_audit_rows(tmp_path: Path) -> None:
+def test_v1_database_upgrades_preserving_audit_rows(tmp_path: Path) -> None:
     from schimudtaccess.db import MIGRATIONS
 
     path = tmp_path / "state.db"
@@ -85,8 +85,8 @@ def test_v1_database_upgrades_to_v2_preserving_audit_rows(tmp_path: Path) -> Non
             ("a" * 12,),
         )
 
-    assert database.migrate() == (2,)
-    assert database.schema_versions() == (1, 2)
+    assert database.migrate() == (2, 3)
+    assert database.schema_versions() == (1, 2, 3)
     with database.transaction() as conn:
         existing = conn.execute("SELECT * FROM audit_events").fetchall()
         assert len(existing) == 1

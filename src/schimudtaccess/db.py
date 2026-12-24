@@ -165,6 +165,18 @@ MIGRATION_0002_STATEMENTS: tuple[str, ...] = (
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "credentials_and_audit_events", MIGRATION_0001_STATEMENTS),
     Migration(2, "gate_denial_reasons", MIGRATION_0002_STATEMENTS),
+    Migration(
+        3,
+        "scanner_lens_correction",
+        (
+            """
+            CREATE TABLE scanner_lens_correction (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                settings_json TEXT NOT NULL
+            )
+            """,
+        ),
+    ),
 )
 
 

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from schimudtaccess.access import AccessController
 from schimudtaccess.config import Settings
 from schimudtaccess.runtime import RuntimeState
+from schimudtaccess.scanner.calibration import settings_with_saved_lens_correction
 from schimudtaccess.scanner.detector import CredentialCandidate
 from schimudtaccess.scanner.lock import ScannerAlreadyRunningError, ScannerLock
 from schimudtaccess.scanner.worker import ScannerWorker
@@ -84,7 +85,10 @@ class ScannerSupervisor:
             stop_event = threading.Event()
             try:
                 worker = self._worker_factory(
-                    self._settings, self._access_controller, self._runtime, stop_event
+                    settings_with_saved_lens_correction(self._settings),
+                    self._access_controller,
+                    self._runtime,
+                    stop_event,
                 )
             except Exception:
                 lock.release()

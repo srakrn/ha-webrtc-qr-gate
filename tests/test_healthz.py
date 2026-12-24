@@ -71,7 +71,7 @@ def test_lifespan_migrates_database_and_exposes_engine(monkeypatch, tmp_path) ->
     assert response.status_code == 200
     assert ready.status_code == 200
     assert ready.json() == {"status": "ready"}
-    assert engine.database.schema_versions() == (1, 2)
+    assert engine.database.schema_versions() == (1, 2, 3)
     assert (tmp_path / "state.db").exists()
 
 

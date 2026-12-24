@@ -14,6 +14,8 @@ import time
 from typing import Any
 
 from schimudtaccess.config import Settings
+from schimudtaccess.db import DatabaseError
+from schimudtaccess.scanner.calibration import settings_with_saved_lens_correction
 from schimudtaccess.scanner.ffmpeg import SessionFactory, default_session_factory
 from schimudtaccess.scanner.lock import ScannerAlreadyRunningError, ScannerLock
 from schimudtaccess.scanner.worker import (
@@ -103,6 +105,11 @@ def run_cli(
         stop.set()
 
     try:
+        try:
+            settings = settings_with_saved_lens_correction(settings)
+        except DatabaseError:
+            logger.error("could not load saved lens correction")
+            return 2
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous_handlers[sig] = signal.getsignal(sig)
             signal.signal(sig, _handle_signal)

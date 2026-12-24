@@ -79,6 +79,12 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
   `(0.5, 0.5)`. FFmpeg applies the bilinear correction at stream resolution
   after sampling. If `SCHIMUDTACCESS_SCAN_REGION` is set, recheck its
   coordinates against the corrected frame before relying on it.
+- The admin **Lens correction** page can save an override for the five lens
+  settings. The embedded scanner and standalone CLI load the saved override
+  from SQLite on scanner start, so a running worker needs to be stopped and
+  started to pick it up. **Use environment settings** removes the override.
+  The approximate, side-by-side preview uses an uncropped still selected in
+  the browser. The preview image is never sent to the server.
 - A reader thread copies fixed-size gray frames into a bounded `FrameBuffer`
   (default capacity 1). Publishing beyond capacity discards the oldest frame and
   increments a drop counter; the worker discards frames older than

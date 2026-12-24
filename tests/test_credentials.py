@@ -50,7 +50,7 @@ def make_engine(
 ) -> tuple[CredentialEngine, FixedClock]:
     clock = clock or FixedClock()
     database = Database(tmp_path / "state.db")
-    assert database.migrate() == (1, 2)
+    assert database.migrate() == (1, 2, 3)
     kwargs: dict[str, Any] = {"timezone": timezone, "clock": clock}
     if token_factory is not None:
         kwargs["token_factory"] = token_factory

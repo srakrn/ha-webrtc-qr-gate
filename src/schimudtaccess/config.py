@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REGION_RE = re.compile(r"^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$")
@@ -61,7 +61,17 @@ class ScanRegion:
         return f"ScanRegion(x={self.x}, y={self.y}, width={self.width}, height={self.height})"
 
 
-class Settings(BaseSettings):
+class LensCorrection(BaseModel):
+    """FFmpeg lens correction settings shared by environment and admin configuration."""
+
+    scan_lens_correction: bool = False
+    scan_lens_k1: float = Field(default=0.0, ge=-1.0, le=1.0)
+    scan_lens_k2: float = Field(default=0.0, ge=-1.0, le=1.0)
+    scan_lens_cx: float = Field(default=0.5, ge=0.0, le=1.0)
+    scan_lens_cy: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class Settings(BaseSettings, LensCorrection):
     """Runtime settings.
 
     ``rtsp_url`` is a :class:`SecretStr` so accidental repr/logging does not leak
@@ -96,11 +106,6 @@ class Settings(BaseSettings):
     scan_width: int = 640
     scan_height: int = 480
     scan_region: str = ""
-    scan_lens_correction: bool = False
-    scan_lens_k1: float = Field(default=0.0, ge=-1.0, le=1.0)
-    scan_lens_k2: float = Field(default=0.0, ge=-1.0, le=1.0)
-    scan_lens_cx: float = Field(default=0.5, ge=0.0, le=1.0)
-    scan_lens_cy: float = Field(default=0.5, ge=0.0, le=1.0)
     dry_run: bool = True
     scanner_enabled: bool = False
 

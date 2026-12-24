@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block title %}Lens correction · SchimudtACCESS{% endblock %}
+{% block content %}
+<h1>Lens correction</h1>
+<form method="post" action="/admin/scanner/lens" id="lens-form" class="card">
+  <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+  <p class="muted">{{ source }} for the next scanner start.</p>
+  <label><input type="checkbox" name="scan_lens_correction"
+    {% if values.scan_lens_correction %}checked{% endif %}> Enable lens correction</label>
+  <div class="grid">
+    {% for name, label, min in [
+      ("scan_lens_k1", "Radial coefficient K1", -1),
+      ("scan_lens_k2", "Radial coefficient K2", -1),
+      ("scan_lens_cx", "Horizontal optical center", 0),
+      ("scan_lens_cy", "Vertical optical center", 0)
+    ] %}
+    <div>
+      <label for="{{ name }}">{{ label }}</label>
+      <input id="{{ name }}" name="{{ name }}" type="number" min="{{ min }}" max="1"
+        step="any" value="{{ values[name] }}" required>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="help">
+    Center values are relative to the full camera image (0.5 is the midpoint).
+    For the D235 SD stream, try K1 = −0.25 and K2 = −0.10 as a starting point.
+    Recheck any scan crop after changing these values.
+  </p>
+  <div class="actions">
+    <button name="action" value="save">Save for next start</button>
+    <button name="action" value="reset" class="secondary" formnovalidate>Use environment settings</button>
+  </div>
+  <p class="help">If the scanner is running, stop and start it from the
+    <a href="/admin">dashboard</a> to apply saved changes.</p>
+</form>
+
+<section class="card" aria-labelledby="preview-title">
+  <h2 id="preview-title">Still-image preview</h2>
+  <p>Choose an uncropped still from the scanner’s camera stream. The preview
+    shows the full image before the scanner crop and resize, and stays on your device.</p>
+  <label for="preview-file">Camera still (JPEG, PNG, or WebP)</label>
+  <input id="preview-file" type="file" accept="image/jpeg,image/png,image/webp">
+  <div class="actions">
+    <button id="render-preview" type="button" class="secondary">Update preview</button>
+  </div>
+  <p id="preview-status" class="help" role="status"></p>
+  <div id="preview-images" hidden>
+    <div class="grid">
+      <div>
+        <h2>Original</h2>
+        <canvas id="original" aria-label="Original camera still" style="width: 100%; height: auto"></canvas>
+      </div>
+      <div>
+        <h2>With current form settings</h2>
+        <canvas id="corrected" aria-label="Preview with current lens settings" style="width: 100%; height: auto"></canvas>
+      </div>
+    </div>
+  </div>
+  <noscript>JavaScript is required for the local preview.</noscript>
+</section>
+<script>
+  const lensForm = document.querySelector("#lens-form");
+  const previewFile = document.querySelector("#preview-file");
+  const previewImages = document.querySelector("#preview-images");
+  const previewStatus = document.querySelector("#preview-status");
+  const original = document.querySelector("#original").getContext("2d", { alpha: false });
+  const corrected = document.querySelector("#corrected").getContext("2d", { alpha: false });
+  let previewRequest = 0;
+
+  async function updatePreview() {
+    if (!lensForm.reportValidity()) return;
+    const request = ++previewRequest;
+    const file = previewFile.files[0];
+    previewImages.hidden = true;
+    if (!file) {
+      previewStatus.textContent = "Choose a camera still to preview.";
+      return;
+    }
+
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(file);
+    } catch {
+      if (request === previewRequest) previewStatus.textContent = "Could not read this image.";
+      return;
+    }
+    if (request !== previewRequest) {
+      bitmap.close();
+      return;
+    }
+
+    const scale = Math.min(1, 960 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    original.canvas.width = corrected.canvas.width = width;
+    original.canvas.height = corrected.canvas.height = height;
+    original.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+
+    if (lensForm.elements.scan_lens_correction.checked) {
+      const k1 = lensForm.elements.scan_lens_k1.valueAsNumber;
+      const k2 = lensForm.elements.scan_lens_k2.valueAsNumber;
+      const cx = lensForm.elements.scan_lens_cx.valueAsNumber * width;
+      const cy = lensForm.elements.scan_lens_cy.valueAsNumber * height;
+      // FFmpeg normalizes the radius by half of the frame diagonal.
+      const radiusSquared = (width * width + height * height) / 4;
+      const input = original.getImageData(0, 0, width, height).data;
+      const output = corrected.createImageData(width, height);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const dx = x - cx;
+          const dy = y - cy;
+          const r2 = (dx * dx + dy * dy) / radiusSquared;
+          const factor = 1 + r2 * (k1 + r2 * k2);
+          const sx = cx + dx * factor;
+          const sy = cy + dy * factor;
+          const target = (y * width + x) * 4;
+          output.data[target + 3] = 255;
+          if (sx < 0 || sy < 0 || sx > width - 1 || sy > height - 1) continue;
+
+          const left = Math.floor(sx);
+          const top = Math.floor(sy);
+          const right = Math.min(left + 1, width - 1);
+          const bottom = Math.min(top + 1, height - 1);
+          const fx = sx - left;
+          const fy = sy - top;
+          for (let channel = 0; channel < 3; channel++) {
+            const upper = input[(top * width + left) * 4 + channel] * (1 - fx)
+              + input[(top * width + right) * 4 + channel] * fx;
+            const lower = input[(bottom * width + left) * 4 + channel] * (1 - fx)
+              + input[(bottom * width + right) * 4 + channel] * fx;
+            output.data[target + channel] = upper * (1 - fy) + lower * fy;
+          }
+        }
+      }
+      corrected.putImageData(output, 0, 0);
+      previewStatus.textContent = "Approximate preview using the current form values.";
+    } else {
+      corrected.drawImage(original.canvas, 0, 0);
+      previewStatus.textContent = "Correction is disabled; both images are identical.";
+    }
+    previewImages.hidden = false;
+  }
+
+  previewFile.addEventListener("change", updatePreview);
+  document.querySelector("#render-preview").addEventListener("click", updatePreview);
+</script>
+{% endblock %}

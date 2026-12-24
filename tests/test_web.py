@@ -13,6 +13,7 @@ from schimudtaccess.auth import AuthService, OidcClient, SessionSigner, SessionU
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import CredentialType, token_hash
 from schimudtaccess.main import create_app
+from schimudtaccess.scanner.calibration import settings_with_saved_lens_correction
 
 ADMIN_GROUP = "app_schimudtaccess_admin"
 
@@ -65,6 +66,51 @@ def test_admin_routes_require_authentication(tmp_path: Path) -> None:
         )
         assert post_response.status_code == 401
         assert client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_scanner_lens_settings_require_admin_and_persist_until_reset(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path, scan_lens_k1=-0.2)
+    user, token = session_cookie(settings)
+    path = "/admin/scanner/lens"
+    values = {
+        "action": "save",
+        "scan_lens_correction": "on",
+        "scan_lens_k1": "-0.25",
+        "scan_lens_k2": "-0.10",
+        "scan_lens_cx": "0.48",
+        "scan_lens_cy": "0.51",
+    }
+    assert settings_with_saved_lens_correction(settings) is settings
+    assert not settings.database_path.exists()
+    with TestClient(create_app(settings)) as client:
+        assert client.get(path, follow_redirects=False).status_code == 303
+        assert client.post(path, data=values).status_code == 401
+        install_session(client, settings, token)
+        assert "Environment settings" in client.get(path).text
+        assert client.post(path, data=values).status_code == 403
+
+        values["csrf_token"] = user.csrf_token
+        invalid = client.post(path, data={**values, "scan_lens_cx": "1.1"})
+        assert invalid.status_code == 422
+        assert settings_with_saved_lens_correction(settings) is settings
+        assert client.post(path, data=values, follow_redirects=False).status_code == 303
+        assert not client.app.state.scanner_supervisor.running
+
+    with TestClient(create_app(settings)) as client:
+        install_session(client, settings, token)
+        page = client.get(path)
+        assert "Saved override" in page.text
+        assert 'value="-0.25"' in page.text
+        applied = settings_with_saved_lens_correction(settings)
+        assert applied.scan_lens_correction
+        assert applied.scan_lens_k1 == -0.25
+        assert applied.scan_lens_k2 == -0.10
+        assert applied.scan_lens_cx == 0.48
+        assert applied.scan_lens_cy == 0.51
+        assert settings.scan_lens_k1 == -0.2
+        reset = client.post(path, data={"action": "reset", "csrf_token": user.csrf_token})
+        assert reset.status_code == 200
+        assert settings_with_saved_lens_correction(settings) is settings
 
 
 def test_unconfigured_auth_disables_admin_interface(tmp_path: Path) -> None:

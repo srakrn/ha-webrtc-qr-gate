@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -24,16 +25,18 @@ from schimudtaccess.auth import (
     SessionUser,
     safe_next_path,
 )
-from schimudtaccess.config import Settings
+from schimudtaccess.config import LensCorrection, Settings
 from schimudtaccess.credentials import (
     CredentialNotFoundError,
     CredentialStoreError,
     CredentialType,
     CredentialValidationError,
 )
+from schimudtaccess.db import Database, DatabaseError
 from schimudtaccess.gate import GateController
 from schimudtaccess.passes import html_data_uri, qr_data_uri, qr_svg_data_uri, qr_svg_text
 from schimudtaccess.runtime import RuntimeState, system_resources
+from schimudtaccess.scanner.calibration import load_lens_correction, save_lens_correction
 from schimudtaccess.supervisor import ScannerSupervisor
 from schimudtaccess.web.forms import (
     parse_access_points,
@@ -66,6 +69,8 @@ _NOTICE_MESSAGES = {
     "scanner_enable_failed": "Scanner could not be started; check RTSP configuration and logs.",
     "scanner_disabled": "Scanner disabled.",
     "scanner_stopping": "Scanner is still stopping. Check its status before enabling it again.",
+    "lens_saved": "Lens correction saved for the next scanner start.",
+    "lens_reset": "Environment lens settings restored for the next scanner start.",
     "revoked": "Credential revoked.",
 }
 
@@ -332,6 +337,64 @@ async def toggle_scanner(request: Request, user: AdminUser) -> RedirectResponse:
         stopped = await run_in_threadpool(supervisor.disable)
         return _redirect("/admin?notice=" + ("scanner_disabled" if stopped else "scanner_stopping"))
     raise HTTPException(status_code=400, detail="Unknown scanner action.")
+
+
+@router.get("/admin/scanner/lens", response_class=HTMLResponse)
+def scanner_lens(request: Request, user: AdminUser) -> HTMLResponse:
+    settings: Settings = request.app.state.settings
+    try:
+        correction = load_lens_correction(Database(settings.database_path))
+    except DatabaseError as exc:
+        raise HTTPException(503, "Saved lens settings are unavailable.") from exc
+    return _render(
+        request,
+        "scanner_lens.html",
+        _base_context(
+            request,
+            user,
+            values=correction.model_dump()
+            if correction is not None
+            else settings.model_dump(include=set(LensCorrection.model_fields)),
+            source="Saved override" if correction is not None else "Environment settings",
+        ),
+    )
+
+
+@router.post("/admin/scanner/lens", response_class=HTMLResponse)
+async def update_scanner_lens(request: Request, user: AdminUser) -> Response:
+    form = await _form_and_csrf(request, user)
+    action = _text(form, "action")
+    correction = None
+    if action == "save":
+        values: dict[str, str | bool] = {
+            name: _text(form, name) for name in LensCorrection.model_fields
+        }
+        values["scan_lens_correction"] = values["scan_lens_correction"] == "on"
+        try:
+            correction = LensCorrection.model_validate(values)
+        except ValidationError:
+            return _render(
+                request,
+                "scanner_lens.html",
+                _base_context(
+                    request,
+                    user,
+                    values=values,
+                    source="Unsaved values",
+                    error="Enter coefficients between -1 and 1 and center values between 0 and 1.",
+                ),
+                status_code=422,
+            )
+    elif action != "reset":
+        raise HTTPException(400, "Unknown lens settings action.")
+
+    settings: Settings = request.app.state.settings
+    try:
+        await run_in_threadpool(save_lens_correction, Database(settings.database_path), correction)
+    except DatabaseError as exc:
+        raise HTTPException(503, "Lens settings could not be saved.") from exc
+    notice = "lens_saved" if action == "save" else "lens_reset"
+    return _redirect(f"/admin/scanner/lens?notice={notice}")
 
 
 @router.get("/admin/credentials", response_class=HTMLResponse)
