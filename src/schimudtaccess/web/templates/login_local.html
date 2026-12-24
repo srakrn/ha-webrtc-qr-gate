@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Sign in — SchimudtACCESS{% endblock %}
+{% block content %}
+<div class="card form-narrow">
+  <h1>Administration sign-in</h1>
+  {% if csrf %}
+  <form method="post" action="/auth/login">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" autocomplete="username" maxlength="64" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    {% if mfa %}
+    <label for="otp">Authenticator code</label>
+    <input id="otp" name="otp" type="text" autocomplete="one-time-code" inputmode="numeric"
+      pattern="[0-9]{6}" maxlength="6" required>
+    {% endif %}
+    <div class="actions"><button type="submit">Sign in</button></div>
+  </form>
+  {% else %}
+  <p>Local authentication is not configured correctly, so the administration interface is disabled.</p>
+  <p class="muted">Check the local username, password hash, session secret, and optional authenticator secret.</p>
+  {% endif %}
+</div>
+{% endblock %}

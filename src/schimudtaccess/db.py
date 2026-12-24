@@ -177,6 +177,21 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        4,
+        "local_auth_state",
+        (
+            """
+            CREATE TABLE local_auth_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                window_start INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_totp_step INTEGER NOT NULL DEFAULT -1
+            )
+            """,
+            "INSERT INTO local_auth_state (id) VALUES (1)",
+        ),
+    ),
 )
 
 

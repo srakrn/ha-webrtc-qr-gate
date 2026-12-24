@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Annotated, Any, cast
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -34,6 +35,7 @@ from schimudtaccess.credentials import (
 )
 from schimudtaccess.db import Database, DatabaseError
 from schimudtaccess.gate import GateController
+from schimudtaccess.local_auth import LOGIN_WINDOW_SECONDS, LoginRateLimited
 from schimudtaccess.passes import html_data_uri, qr_data_uri, qr_svg_data_uri, qr_svg_text
 from schimudtaccess.runtime import RuntimeState, system_resources
 from schimudtaccess.scanner.calibration import load_lens_correction, save_lens_correction
@@ -143,6 +145,21 @@ def _redirect(url: str, *, status_code: int = 303) -> RedirectResponse:
     return RedirectResponse(url, status_code=status_code)
 
 
+def _session_redirect(settings: Settings, token: str, next_path: str) -> RedirectResponse:
+    response = _redirect(safe_next_path(next_path))
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(
+        settings.session_cookie_name,
+        token,
+        max_age=settings.session_max_age_seconds,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+        path="/",
+    )
+    return response
+
+
 def _render(
     request: Request,
     name: str,
@@ -184,6 +201,8 @@ def login_get(
 ) -> Response:
     auth: AuthService = request.app.state.auth
     safe_next = safe_next_path(next)
+    if auth.settings.auth_mode == "local":
+        return _local_login_page(request, auth, safe_next)
     if not auth.configured:
         return _render(
             request,
@@ -238,6 +257,100 @@ def login_get(
     return response
 
 
+def _local_login_page(
+    request: Request,
+    auth: AuthService,
+    next_path: str,
+    *,
+    error: str | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
+    local, signer = auth.local, auth.signer
+    if local is None or signer is None:
+        response = _render(
+            request, "login_local.html", _base_context(request, None), status_code=503
+        )
+    else:
+        state, state_cookie = signer.create_login_state(next_path)
+        response = _render(
+            request,
+            "login_local.html",
+            _base_context(request, None, csrf=state.state, mfa=local.mfa_enabled, error=error),
+            status_code=status_code,
+        )
+        response.set_cookie(
+            auth.local_state_cookie_name,
+            state_cookie,
+            max_age=300,
+            httponly=True,
+            secure=auth.settings.session_cookie_secure,
+            samesite="lax",
+            path="/auth/login",
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.post("/auth/login", response_class=HTMLResponse)
+async def local_login(request: Request) -> Response:
+    auth: AuthService = request.app.state.auth
+    if auth.settings.auth_mode != "local":
+        raise HTTPException(405, "Local sign-in is not enabled.")
+    if auth.local is None or auth.signer is None:
+        return _local_login_page(request, auth, "/")
+
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/x-www-form-urlencoded":
+        raise HTTPException(415, "Expected a sign-in form.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 8192:
+            raise HTTPException(413, "Sign-in form is too large.")
+        body.extend(chunk)
+    try:
+        form = parse_qs(body.decode("utf-8"), max_num_fields=4, errors="strict")
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid sign-in form.") from exc
+
+    state = auth.signer.load_login_state(request.cookies.get(auth.local_state_cookie_name))
+    csrf = form.get("csrf_token", [""])[0]
+    if state is None or not csrf.isascii() or not hmac.compare_digest(state.state, csrf):
+        raise HTTPException(403, "Sign-in form expired or invalid. Reopen the sign-in page.")
+
+    try:
+        token = await run_in_threadpool(
+            auth.complete_local_login,
+            form.get("username", [""])[0],
+            form.get("password", [""])[0],
+            form.get("otp", [""])[0],
+        )
+    except LoginRateLimited:
+        response = _local_login_page(
+            request,
+            auth,
+            state.next_path,
+            status_code=429,
+            error="Too many sign-in attempts. Try again in one minute.",
+        )
+        response.headers["Retry-After"] = str(LOGIN_WINDOW_SECONDS)
+        return response
+    except DatabaseError:
+        return _local_login_page(
+            request,
+            auth,
+            state.next_path,
+            status_code=503,
+            error="Sign-in is temporarily unavailable.",
+        )
+    if token is None:
+        return _local_login_page(
+            request, auth, state.next_path, status_code=401, error="Sign-in failed."
+        )
+    redirect = _session_redirect(auth.settings, token, state.next_path)
+    redirect.delete_cookie(auth.local_state_cookie_name, path="/auth/login")
+    return redirect
+
+
 @router.get("/auth/callback", response_class=HTMLResponse)
 def auth_callback(
     request: Request,
@@ -246,7 +359,7 @@ def auth_callback(
     error: str | None = None,
 ) -> Response:
     auth: AuthService = request.app.state.auth
-    if not auth.configured:
+    if not auth.settings.oidc_configured or not auth.configured:
         return _redirect("/auth/login")
     if error is not None or not code or not state:
         response = _redirect("/auth/login?error=login_failed")
@@ -261,16 +374,7 @@ def auth_callback(
         logger.warning("OIDC callback failed: %s", type(exc).__name__)
         response = _redirect("/auth/login?error=login_failed")
     else:
-        response = _redirect(safe_next_path(next_path))
-        response.set_cookie(
-            auth.settings.session_cookie_name,
-            session_token,
-            max_age=auth.settings.session_max_age_seconds,
-            httponly=True,
-            secure=auth.settings.session_cookie_secure,
-            samesite="lax",
-            path="/",
-        )
+        response = _session_redirect(auth.settings, session_token, next_path)
     response.delete_cookie(auth.state_cookie_name, path="/auth")
     return response
 

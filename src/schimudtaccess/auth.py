@@ -1,4 +1,4 @@
-"""OIDC authentication, signed sessions and CSRF tokens for the admin UI."""
+"""Admin authentication, signed sessions and CSRF tokens."""
 
 from __future__ import annotations
 
@@ -10,14 +10,17 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 import jwt
+from pydantic import SecretStr
 
 from schimudtaccess.config import Settings
+from schimudtaccess.local_auth import LocalAuthenticator
 
 _ALLOWED_ALGORITHMS = frozenset(
     {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512"}
@@ -26,7 +29,7 @@ _STATE_COOKIE_MAX_AGE_SECONDS = 300
 
 
 class AuthenticationError(RuntimeError):
-    """Raised when OIDC login or session validation fails."""
+    """Raised when login or session validation fails."""
 
 
 class NotAuthorisedError(AuthenticationError):
@@ -34,7 +37,7 @@ class NotAuthorisedError(AuthenticationError):
 
 
 class AuthNotConfiguredError(AuthenticationError):
-    """Raised when OIDC is not fully configured."""
+    """Raised when the selected authentication mode is not fully configured."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +117,8 @@ class SessionSigner:
         return f"{encoded}.{_b64url_encode(signature)}"
 
     def _verify(self, value: str) -> dict[str, Any] | None:
+        if not value.isascii():
+            return None
         try:
             encoded, signature = value.split(".", 1)
         except ValueError:
@@ -496,7 +501,7 @@ def _normalise_identity(claims: dict[str, Any]) -> dict[str, Any]:
 
 
 class AuthService:
-    """Coordinates OIDC login, admin-group checks and signed sessions."""
+    """Coordinates the selected login mode and signed admin sessions."""
 
     def __init__(
         self,
@@ -507,21 +512,28 @@ class AuthService:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.settings = settings
-        if signer is not None:
-            self.signer: SessionSigner | None = signer
+        self.signer: SessionSigner | None = None
+        self.local: LocalAuthenticator | None = None
+        self._oidc: OidcClient | None = None
+        if settings.auth_mode == "local":
+            # The login page reports incomplete or invalid local configuration.
+            with suppress(ValueError):
+                self.local = LocalAuthenticator(settings, clock=clock)
+            if self.local is not None:
+                local_signer_settings = settings.model_copy(
+                    update={"session_secret": SecretStr(self.local.session_key)}
+                )
+                self.signer = SessionSigner(local_signer_settings, clock=clock)
         elif settings.oidc_configured:
-            self.signer = SessionSigner(settings, clock=clock)
-        else:
-            self.signer = None
-        self._oidc = oidc
-        if self._oidc is None and settings.oidc_configured:
-            self._oidc = OidcClient(settings)
+            self.signer = signer if signer is not None else SessionSigner(settings, clock=clock)
+            self._oidc = oidc if oidc is not None else OidcClient(settings)
         self._admin_group = settings.oidc_admin_group
         self.state_cookie_name = f"{settings.session_cookie_name}_oidc"
+        self.local_state_cookie_name = f"{settings.session_cookie_name}_local_login"
 
     @property
     def configured(self) -> bool:
-        return self.settings.oidc_configured and self._oidc is not None and self.signer is not None
+        return self.signer is not None and (self._oidc is not None or self.local is not None)
 
     def _require_oidc(self) -> OidcClient:
         if not self.configured or self._oidc is None:
@@ -530,7 +542,7 @@ class AuthService:
 
     def _require_signer(self) -> SessionSigner:
         if self.signer is None:
-            raise AuthNotConfiguredError("OIDC authentication is not configured")
+            raise AuthNotConfiguredError("authentication is not configured")
         return self.signer
 
     def start_login(self, next_path: str) -> tuple[str, str]:
@@ -560,18 +572,36 @@ class AuthService:
         )
         return user, session_token, login_state.next_path
 
+    def complete_local_login(self, username: str, password: str, otp: str) -> str | None:
+        local = self.local
+        if local is None:
+            raise AuthNotConfiguredError("local authentication is not configured")
+        if not local.verify(username, password, otp):
+            return None
+        _, token = self._require_signer().create_session(
+            subject=local.username,
+            email="",
+            name=local.username,
+            groups=(),
+        )
+        return token
+
     def load_session(self, cookie_value: str | None) -> SessionUser | None:
-        if self.signer is None:
+        if not self.configured or self.signer is None:
             return None
         user = self.signer.load_session(cookie_value)
         if user is None:
             return None
+        if self.local is not None:
+            return user if user.subject == self.local.username else None
         if self._admin_group not in user.groups:
             return None
         return user
 
     def verify_csrf(self, user: SessionUser, submitted_token: str | None) -> bool:
-        return bool(submitted_token) and hmac.compare_digest(user.csrf_token, submitted_token or "")
+        return bool(submitted_token and submitted_token.isascii()) and hmac.compare_digest(
+            user.csrf_token, submitted_token or ""
+        )
 
     def close(self) -> None:
         if self._oidc is not None:

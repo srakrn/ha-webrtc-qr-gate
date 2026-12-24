@@ -12,10 +12,10 @@ Phase 5 hardening remains pending.
 FastAPI admin service (src/schimudtaccess/main.py)
   ├─ lifespan: migrations + audit retention -> CredentialEngine
   ├─ /healthz (liveness only, no sensitive data)
-  ├─ OIDC web UI (src/schimudtaccess/web/, src/schimudtaccess/auth.py)
+  ├─ Admin web UI (src/schimudtaccess/web/, src/schimudtaccess/auth.py)
   │    ├─ /auth/login, /auth/callback, /auth/logout
   │    ├─ /admin dashboard, credentials, one-time QR/pass, audit
-  │    └─ CSRF-protected forms, HMAC-signed sessions, admin-group check
+  │    └─ CSRF-protected forms, HMAC-signed sessions, OIDC group or local admin
   ├─ ScannerSupervisor (src/schimudtaccess/supervisor.py)
   │    └─ ScannerWorker (src/schimudtaccess/scanner/worker.py)
   │         ├─ FFmpegStreamSession -> go2rtc RTSP -> raw gray frames
@@ -227,11 +227,15 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
   required claims), optional userinfo merge with subject consistency check,
   and mandatory membership of `oidc_admin_group`. Tests use an in-process fake
   OIDC provider; the real client is not created yet.
-- Session cookies are HMAC-SHA256 signed with `session_secret`, `HttpOnly`,
-  `SameSite=Lax`, `Secure` by default, with expiry; `next` redirects are limited
-  to local relative paths. If OIDC/session values are incomplete, admin routes
-  return 503 and the login page lists required configuration; `/healthz` is
-  unchanged.
+- Explicit local mode signs in a single configured administrator. It uses
+  a salted scrypt password hash and optional TOTP (PyOTP). SQLite persists the
+  login attempt budget and prevents reusing an accepted TOTP time step. See
+  [ADR 0012](../DECISIONS/0012-local-admin-authentication.md).
+- Session cookies are HMAC-SHA256 signed using `session_secret` (with a
+  separate derived key in local mode), `HttpOnly`, `SameSite=Lax`, `Secure` by
+  default, and expire. `next` redirects are limited to local relative paths.
+  Incomplete configuration for the selected mode disables admin access;
+  `/healthz` is unchanged.
 - QR PNGs are produced by existing `zxing-cpp` plus a small standard-library
   PNG encoder at error-correction level `L`; the compact v2 payload yields a
   25-module QR (33x33 including ZXing's quiet zone), exported at compact
@@ -256,9 +260,8 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
 - Hardware decoding is configured as an optional FFmpeg argument only; the
   scanner VM has no `/dev/dri`, so software decode is the verified path.
 - MQTT broker credentials are not configured; MQTT publishing is best-effort
-  and does not queue gate commands. The real OIDC client/group and production
-  redirect URI must be created with approval; until then the admin UI fails
-  closed.
+  and does not queue gate commands. OIDC deployments still require an approved
+  client, group and redirect URI.
 - Rate limiting of repeated invalid credential scans, security review,
   failure-injection/soak testing, backup/recovery runbooks and physical
   actuation approval remain Phase 5 work.

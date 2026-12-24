@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
@@ -146,7 +147,11 @@ class Settings(BaseSettings, LensCorrection):
     mqtt_client_id: str = "schimudtaccess"
     mqtt_publish_interval_seconds: float = 5.0
 
-    # OIDC authentication (Phase 4)
+    # Admin authentication (OIDC by default)
+    auth_mode: Literal["oidc", "local"] = "oidc"
+    local_username: str = ""
+    local_password_hash: SecretStr | None = None
+    local_totp_secret: SecretStr | None = None
     oidc_issuer: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: SecretStr | None = None
@@ -164,6 +169,8 @@ class Settings(BaseSettings, LensCorrection):
         "ha_token",
         "mqtt_password",
         "oidc_client_secret",
+        "local_password_hash",
+        "local_totp_secret",
         "session_secret",
         mode="before",
     )
@@ -390,7 +397,8 @@ class Settings(BaseSettings, LensCorrection):
     @property
     def oidc_configured(self) -> bool:
         return bool(
-            self.oidc_issuer
+            self.auth_mode == "oidc"
+            and self.oidc_issuer
             and self.oidc_client_id
             and self.oidc_client_secret is not None
             and self.oidc_redirect_uri

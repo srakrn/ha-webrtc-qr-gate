@@ -95,14 +95,48 @@ curl http://127.0.0.1:8000/healthz   # {"status":"ok"}
 All configuration is supplied through environment variables (see `.env.example`
 for the documented set of `SCHIMUDTACCESS_*` variables). Defaults are safe:
 dry-run mode is on, the gate controller is `mock`, the scanner is disabled,
-MQTT is off until a host is configured, and the admin UI fails closed until
-OIDC/session settings are supplied. Entity IDs, RTSP URLs, OIDC client values
+ MQTT is off until a host is configured, and the admin UI fails closed until
+ the selected authentication mode is configured. Entity IDs, RTSP URLs, OIDC client values
 and credentials must come from real infrastructure — do not invent them.
 
-The admin interface is served by `make run` at `http://127.0.0.1:8000/admin`
-(once OIDC is configured). See [docs/api.md](docs/api.md),
+The admin interface is served by `make run` at `http://127.0.0.1:8000/admin`.
+OIDC is the default. See [docs/api.md](docs/api.md),
 [docs/architecture.md](docs/architecture.md) and
 [docs/home-assistant.md](docs/home-assistant.md).
+
+### Local admin sign-in
+
+Local mode supports one environment-configured administrator without an OIDC
+client. From a checkout (`uv run python ...`) or the running app container
+(`python ...`), generate a hash using the interactive password prompt:
+
+```sh
+uv run python -m schimudtaccess.local_auth hash-password
+```
+
+Set these variables in the app's environment or in the Portainer stack, then
+recreate the app container:
+
+```dotenv
+SCHIMUDTACCESS_AUTH_MODE=local
+SCHIMUDTACCESS_LOCAL_USERNAME=admin
+SCHIMUDTACCESS_LOCAL_PASSWORD_HASH=<paste generated hash>
+SCHIMUDTACCESS_SESSION_SECRET=<set a random secret of at least 32 characters>
+```
+
+Generate a session secret with `openssl rand -hex 32`.
+
+For MFA, run `uv run python -m schimudtaccess.local_auth new-totp-secret`.
+In Google Authenticator, choose **Enter a setup key** and use the generated
+key with **Time based**. Set the same key in
+`SCHIMUDTACCESS_LOCAL_TOTP_SECRET` and recreate the container. Leave that
+variable blank if you do not want MFA. The key is private; store it securely
+and keep the Docker host clock synchronized. If you lose the authenticator,
+replace the key using the stack configuration.
+
+Open `/admin` through LAN/VPN-only HTTPS, with secure session cookies enabled.
+For HTTP testing on loopback through an SSH tunnel, you can temporarily set
+`SCHIMUDTACCESS_SESSION_COOKIE_SECURE=false`. Restore the secure setting for HTTPS.
 
 ## Container deployment
 
@@ -136,8 +170,9 @@ SchimudtACCESS is a physical security system, not a convenience automation.
   `SCHIMUDTACCESS_GATE_CONTROLLER=mock`). Home Assistant actuation requires
   explicit configuration and approval; the adapter only issues explicit open
   commands, never closes, retries or queues commands.
-- The admin UI requires OIDC login and admin-group membership, uses CSRF
-  protection and signed `HttpOnly` cookies, and fails closed when unconfigured.
+- The admin UI defaults to OIDC with admin-group membership. Local mode uses
+  a password hash and optional TOTP. Both modes use CSRF protection and signed
+  `HttpOnly` cookies, and fail closed when unconfigured.
 - QR credentials accept the compact `sa:v2:<token>` envelope for new
   credentials and legacy `schimudtaccess:v1:<token>` codes (ADR 0006/0010); the
   scanner ignores unrelated QR codes and never executes decoded content.

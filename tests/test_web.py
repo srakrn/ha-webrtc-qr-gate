@@ -6,12 +6,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import pyotp
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from oidc_fake import FakeOidcProvider
 from schimudtaccess.auth import AuthService, OidcClient, SessionSigner, SessionUser
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import CredentialType, token_hash
+from schimudtaccess.local_auth import hash_password
 from schimudtaccess.main import create_app
 from schimudtaccess.scanner.calibration import settings_with_saved_lens_correction
 
@@ -50,6 +53,115 @@ def session_cookie(settings: Settings) -> tuple[SessionUser, str]:
 
 def install_session(client: TestClient, settings: Settings, token: str) -> None:
     client.cookies.set(settings.session_cookie_name, token)
+
+
+def submit_local_login(
+    client: TestClient, password: str, *, otp: str = "", next_path: str = "/admin"
+) -> Response:
+    page = client.get("/auth/login", params={"next": next_path})
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert csrf is not None
+    return client.post(
+        "/auth/login",
+        data={
+            "csrf_token": csrf[1],
+            "username": "local-admin",
+            "password": password,
+            "otp": otp,
+        },
+        follow_redirects=False,
+    )
+
+
+def test_local_login_and_logout(tmp_path: Path) -> None:
+    password = "test password for local admin"
+    settings = web_settings(
+        tmp_path,
+        auth_mode="local",
+        local_username="local-admin",
+        local_password_hash=hash_password(password),
+        session_cookie_secure=True,
+    )
+    _, oidc_token = session_cookie(settings)
+    with TestClient(create_app(settings), base_url="https://access.test") as client:
+        assert client.get("/auth/login").status_code == 200
+        install_session(client, settings, oidc_token)
+        assert client.get("/admin", follow_redirects=False).status_code == 303
+        client.cookies.clear()
+        assert client.post("/auth/login", data={"password": password}).status_code == 403
+        assert submit_local_login(client, "incorrect").status_code == 401
+        response = submit_local_login(client, password, next_path="/admin/scanner/lens")
+        assert response.status_code == 303
+        assert response.headers["location"] == "/admin/scanner/lens"
+        assert "Secure" in response.headers["set-cookie"]
+        assert client.get("/admin/scanner/lens").status_code == 200
+        token = client.cookies.get(settings.session_cookie_name)
+        user = client.app.state.auth.load_session(token)
+        assert user is not None and user.name == "local-admin"
+        assert SessionSigner(settings).load_session(token) is None
+        assert client.post("/auth/logout", data={}).status_code == 403
+        logout = client.post(
+            "/auth/logout", data={"csrf_token": user.csrf_token}, follow_redirects=False
+        )
+        assert logout.status_code == 303
+        assert client.get("/admin", follow_redirects=False).status_code == 303
+
+
+def test_local_mfa_replay_is_rejected_after_restart(tmp_path: Path) -> None:
+    password = "test password with authenticator"
+    seed = pyotp.random_base32()
+    clock = 1_800_000_000.0
+    settings = web_settings(
+        tmp_path,
+        auth_mode="local",
+        oidc_issuer="",
+        local_username="local-admin",
+        local_password_hash=hash_password(password),
+        local_totp_secret=seed,
+    )
+    otp = pyotp.TOTP(seed).at(clock)
+    with TestClient(create_app(settings)) as client:
+        client.app.state.auth = AuthService(settings, clock=lambda: clock)
+        assert "Authenticator code" in client.get("/auth/login").text
+        assert submit_local_login(client, password).status_code == 401
+        response = submit_local_login(client, password, otp=otp, next_path="//example.com")
+        assert response.status_code == 303
+        assert response.headers["location"] == "/"
+    with TestClient(create_app(settings)) as client:
+        client.app.state.auth = AuthService(settings, clock=lambda: clock)
+        assert submit_local_login(client, password, otp=otp).status_code == 401
+        assert settings.session_cookie_name not in client.cookies
+
+
+def test_local_login_rate_limit_and_fail_closed_configuration(tmp_path: Path) -> None:
+    password = "test password for rate limiting"
+    clock = 1_800_000_000.0
+    settings = web_settings(
+        tmp_path,
+        auth_mode="local",
+        local_username="local-admin",
+        local_password_hash=hash_password(password),
+    )
+    with TestClient(create_app(settings)) as client:
+        client.app.state.auth = AuthService(settings, clock=lambda: clock)
+        for _ in range(5):
+            assert submit_local_login(client, "").status_code == 401
+        limited = submit_local_login(client, password)
+        assert limited.status_code == 429
+        assert limited.headers["retry-after"] == "60"
+        clock += 60
+        assert submit_local_login(client, password).status_code == 303
+
+    invalid = web_settings(
+        tmp_path,
+        auth_mode="local",
+        local_username="local-admin",
+        local_password_hash=hash_password(password),
+        local_totp_secret="not-a-base32-secret",
+    )
+    with TestClient(create_app(invalid)) as client:
+        assert client.get("/auth/login").status_code == 503
+        assert client.get("/admin").status_code == 503
 
 
 def test_admin_routes_require_authentication(tmp_path: Path) -> None:

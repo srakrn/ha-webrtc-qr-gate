@@ -85,7 +85,7 @@ def make_controller(
     settings = settings or make_settings()
     clock = FixedClock()
     database = Database(tmp_path / "state.db")
-    assert database.migrate() == (1, 2, 3)
+    assert database.migrate() == (1, 2, 3, 4)
     engine = CredentialEngine(database, timezone=settings.timezone, clock=clock)
     mock_gate = gate if gate is not None else MockGateController()
     runtime = RuntimeState(clock=clock)
