@@ -705,3 +705,81 @@ def test_record_denial_and_audit_summary(tmp_path: Path) -> None:
     assert summary.last_denied_at == T0
     with pytest.raises(CredentialValidationError):
         engine.record_denial(token, "revoked")  # type: ignore[arg-type]
+
+
+def test_unrevoke_rename_notes_and_increase_max_uses(tmp_path: Path) -> None:
+    engine, _clock = make_engine(tmp_path)
+    issued = engine.create_credential(
+        name="Visitor",
+        credential_type=CredentialType.LIMITED_USE,
+        max_uses=2,
+        notes="old remark",
+    )
+    credential_id = issued.credential.id
+
+    renamed = engine.rename_credential(credential_id, "  New Name  ")
+    assert renamed.name == "New Name"
+    assert renamed.token_hash == issued.credential.token_hash
+
+    noted = engine.update_notes(credential_id, "  updated remark  ")
+    assert noted.notes == "updated remark"
+
+    raised = engine.update_max_uses(credential_id, 5)
+    assert raised.max_uses == 5
+    assert engine.update_max_uses(credential_id, 5).max_uses == 5
+
+    with pytest.raises(CredentialValidationError, match="not be lower"):
+        engine.update_max_uses(credential_id, 4)
+    with pytest.raises(CredentialValidationError, match="positive integer"):
+        engine.update_max_uses(credential_id, 0)
+    with pytest.raises(CredentialValidationError, match="positive integer"):
+        engine.update_max_uses(credential_id, True)
+
+    revoked = engine.revoke_credential(credential_id)
+    assert revoked.revoked_at is not None
+    assert engine.evaluate(issued.credential.token_hash).reason is DenialReason.REVOKED
+
+    restored = engine.unrevoke_credential(credential_id)
+    assert restored.revoked_at is None
+    assert restored.name == "New Name"
+    assert restored.notes == "updated remark"
+    assert restored.max_uses == 5
+    assert engine.evaluate(issued.credential.token_hash).authorised is True
+    assert engine.unrevoke_credential(credential_id).revoked_at is None
+
+    with pytest.raises(CredentialNotFoundError):
+        engine.unrevoke_credential("missing")
+    with pytest.raises(CredentialNotFoundError):
+        engine.rename_credential("missing", "Name")
+    with pytest.raises(CredentialNotFoundError):
+        engine.update_notes("missing", "notes")
+    with pytest.raises(CredentialNotFoundError):
+        engine.update_max_uses("missing", 1)
+
+
+def test_credential_modification_validation_errors(tmp_path: Path) -> None:
+    engine, _clock = make_engine(tmp_path)
+    permanent = engine.create_credential(name="Permanent", credential_type=CredentialType.PERMANENT)
+    single = engine.create_credential(name="Single", credential_type=CredentialType.SINGLE_USE)
+
+    with pytest.raises(CredentialValidationError, match="name must not be empty"):
+        engine.rename_credential(permanent.credential.id, "  ")
+    with pytest.raises(CredentialValidationError, match="at most 2000"):
+        engine.update_notes(permanent.credential.id, "x" * 2001)
+    with pytest.raises(CredentialValidationError, match="does not have a usage limit"):
+        engine.update_max_uses(permanent.credential.id, 2)
+    with pytest.raises(CredentialValidationError, match="single_use"):
+        engine.update_max_uses(single.credential.id, 2)
+
+    engine.revoke_credential(permanent.credential.id)
+    with pytest.raises(CredentialValidationError, match="revoked credentials"):
+        engine.rename_credential(permanent.credential.id, "Renamed")
+    with pytest.raises(CredentialValidationError, match="revoked credentials"):
+        engine.update_notes(permanent.credential.id, "notes")
+    limited = engine.create_credential(
+        name="Limited", credential_type=CredentialType.LIMITED_USE, max_uses=2
+    )
+    revoked_limited = engine.revoke_credential(limited.credential.id)
+    assert revoked_limited.revoked_at is not None
+    with pytest.raises(CredentialValidationError, match="revoked credentials"):
+        engine.update_max_uses(limited.credential.id, 4)

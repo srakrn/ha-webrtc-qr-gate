@@ -1085,3 +1085,75 @@ def test_web_action_test_reports_attempts_without_audit_or_cooldown(tmp_path: Pa
             assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
             assert conn.execute("SELECT COUNT(*) FROM action_dispatches").fetchone()[0] == 0
             assert conn.execute("SELECT COUNT(*) FROM action_attempts").fetchone()[0] == 0
+
+
+def test_web_unrevoke_rename_notes_and_update_max_uses(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        engine = application.state.credential_engine
+        issued = engine.create_credential(
+            name="Limited visitor",
+            credential_type=CredentialType.LIMITED_USE,
+            max_uses=2,
+            notes="Initial remark",
+        )
+        credential_id = issued.credential.id
+        install_session(client, settings, token)
+        detail = client.get(f"/admin/credentials/{credential_id}")
+        assert detail.status_code == 200
+        assert f"/admin/credentials/{credential_id}/name" in detail.text
+        assert f"/admin/credentials/{credential_id}/notes" in detail.text
+        assert f"/admin/credentials/{credential_id}/max-uses" in detail.text
+
+        renamed = client.post(
+            f"/admin/credentials/{credential_id}/name",
+            data={"csrf_token": user.csrf_token, "name": "Renamed visitor"},
+            follow_redirects=False,
+        )
+        assert renamed.status_code == 303
+        assert engine.get_credential(credential_id).name == "Renamed visitor"  # type: ignore[union-attr]
+
+        noted = client.post(
+            f"/admin/credentials/{credential_id}/notes",
+            data={"csrf_token": user.csrf_token, "notes": "Updated remark"},
+            follow_redirects=False,
+        )
+        assert noted.status_code == 303
+        assert engine.get_credential(credential_id).notes == "Updated remark"  # type: ignore[union-attr]
+
+        raised = client.post(
+            f"/admin/credentials/{credential_id}/max-uses",
+            data={"csrf_token": user.csrf_token, "max_uses": "4"},
+            follow_redirects=False,
+        )
+        assert raised.status_code == 303
+        assert engine.get_credential(credential_id).max_uses == 4  # type: ignore[union-attr]
+
+        lowered = client.post(
+            f"/admin/credentials/{credential_id}/max-uses",
+            data={"csrf_token": user.csrf_token, "max_uses": "3"},
+        )
+        assert lowered.status_code == 400
+        assert "not be lower" in lowered.text
+        assert engine.get_credential(credential_id).max_uses == 4  # type: ignore[union-attr]
+
+        revoked = client.post(
+            f"/admin/credentials/{credential_id}/revoke",
+            data={"csrf_token": user.csrf_token},
+            follow_redirects=False,
+        )
+        assert revoked.status_code == 303
+        revoked_detail = client.get(f"/admin/credentials/{credential_id}")
+        assert f"/admin/credentials/{credential_id}/unrevoke" in revoked_detail.text
+
+        restored = client.post(
+            f"/admin/credentials/{credential_id}/unrevoke",
+            data={"csrf_token": user.csrf_token},
+            follow_redirects=False,
+        )
+        assert restored.status_code == 303
+        loaded = engine.get_credential(credential_id)
+        assert loaded is not None and loaded.revoked_at is None
+        assert engine.evaluate(issued.credential.token_hash).authorised is True

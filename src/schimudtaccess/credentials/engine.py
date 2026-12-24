@@ -229,6 +229,126 @@ class CredentialEngine:
         except (DatabaseError, sqlite3.Error) as exc:
             raise CredentialStoreError("failed to revoke credential") from exc
 
+    def unrevoke_credential(self, credential_id: str) -> Credential:
+        """Restore access for a revoked credential without changing its token."""
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                row = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                if row is None:
+                    raise CredentialNotFoundError(credential_id)
+                if row["revoked_at"] is not None:
+                    conn.execute(
+                        "UPDATE credentials SET revoked_at = NULL WHERE id = ?",
+                        (credential_id,),
+                    )
+                    row = conn.execute(
+                        "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                    ).fetchone()
+                    assert row is not None
+                return _row_to_credential(row)
+        except CredentialNotFoundError:
+            raise
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise CredentialStoreError("failed to unrevoke credential") from exc
+
+    def rename_credential(self, credential_id: str, name: str) -> Credential:
+        """Change a credential's display name without replacing its token."""
+        name_value = _normalize_name(name)
+        return self._update_active_credential(
+            credential_id,
+            "name = ?",
+            (name_value,),
+            error_message="failed to rename credential",
+        )
+
+    def update_notes(self, credential_id: str, notes: str) -> Credential:
+        """Replace a credential's free-form remarks without replacing its token."""
+        notes_value = _normalize_notes(notes)
+        return self._update_active_credential(
+            credential_id,
+            "notes = ?",
+            (notes_value,),
+            error_message="failed to update credential notes",
+        )
+
+    def update_max_uses(self, credential_id: str, max_uses: int) -> Credential:
+        """Increase a credential's usage limit; it can never be lowered."""
+        if isinstance(max_uses, bool) or not isinstance(max_uses, int) or max_uses < 1:
+            raise CredentialValidationError("max_uses must be a positive integer")
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                row = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                if row is None:
+                    raise CredentialNotFoundError(credential_id)
+                current = _row_to_credential(row)
+                if current.revoked_at is not None:
+                    raise CredentialValidationError("revoked credentials cannot be modified")
+                if current.credential_type is CredentialType.SINGLE_USE:
+                    raise CredentialValidationError(
+                        "single_use credentials cannot change their usage limit"
+                    )
+                if current.max_uses is None:
+                    raise CredentialValidationError(
+                        "credential does not have a usage limit to update"
+                    )
+                if max_uses < current.max_uses:
+                    raise CredentialValidationError(
+                        "max_uses must not be lower than the current limit"
+                    )
+                conn.execute(
+                    "UPDATE credentials SET max_uses = ? WHERE id = ?",
+                    (max_uses, credential_id),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                assert updated is not None
+                return _row_to_credential(updated)
+        except CredentialNotFoundError:
+            raise
+        except (CredentialValidationError, DatabaseError, sqlite3.Error) as exc:
+            if isinstance(exc, CredentialValidationError):
+                raise
+            raise CredentialStoreError("failed to update usage limit") from exc
+
+    def _update_active_credential(
+        self,
+        credential_id: str,
+        assignment: str,
+        params: tuple[object, ...],
+        *,
+        error_message: str,
+    ) -> Credential:
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                row = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                if row is None:
+                    raise CredentialNotFoundError(credential_id)
+                current = _row_to_credential(row)
+                if current.revoked_at is not None:
+                    raise CredentialValidationError("revoked credentials cannot be modified")
+                conn.execute(
+                    f"UPDATE credentials SET {assignment} WHERE id = ?",
+                    (*params, credential_id),
+                )
+                updated = conn.execute(
+                    "SELECT * FROM credentials WHERE id = ?", (credential_id,)
+                ).fetchone()
+                assert updated is not None
+                return _row_to_credential(updated)
+        except CredentialNotFoundError:
+            raise
+        except (CredentialValidationError, DatabaseError, sqlite3.Error) as exc:
+            if isinstance(exc, CredentialValidationError):
+                raise
+            raise CredentialStoreError(error_message) from exc
+
     def regenerate_credential(self, credential_id: str) -> IssuedCredential:
         """Replace a credential's token so the previous QR code stops working."""
         try:

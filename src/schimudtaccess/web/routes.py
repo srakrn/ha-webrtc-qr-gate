@@ -174,6 +174,10 @@ _NOTICE_MESSAGES = {
     "lens_saved": "Lens correction saved for the next scanner start.",
     "lens_reset": "Environment lens settings restored for the next scanner start.",
     "revoked": "Credential revoked.",
+    "unrevoked": "Credential access restored.",
+    "renamed": "Credential renamed.",
+    "notes_updated": "Remarks updated.",
+    "max_uses_updated": "Usage limit updated.",
     "expiry_updated": "Credential expiry updated.",
     "action_saved": "Action set saved.",
     "action_deleted": "Action set deleted.",
@@ -1259,6 +1263,90 @@ async def credential_revoke(
             status_code=503, detail="Credential storage is currently unavailable."
         ) from None
     return _redirect(f"/admin/credentials/{credential_id}?notice=revoked")
+
+
+@router.post("/admin/credentials/{credential_id}/unrevoke")
+async def credential_unrevoke(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> RedirectResponse:
+    await _form_and_csrf(request, user)
+    engine = _engine(request)
+    try:
+        engine.unrevoke_credential(credential_id)
+    except CredentialNotFoundError:
+        raise HTTPException(status_code=404, detail="Credential not found.") from None
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    return _redirect(f"/admin/credentials/{credential_id}?notice=unrevoked")
+
+
+@router.post("/admin/credentials/{credential_id}/name")
+async def credential_rename(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> RedirectResponse:
+    form = await _form_and_csrf(request, user)
+    try:
+        _engine(request).rename_credential(credential_id, _text(form, "name"))
+    except CredentialNotFoundError:
+        raise HTTPException(status_code=404, detail="Credential not found.") from None
+    except CredentialValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    return _redirect(f"/admin/credentials/{credential_id}?notice=renamed")
+
+
+@router.post("/admin/credentials/{credential_id}/notes")
+async def credential_update_notes(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> RedirectResponse:
+    form = await _form_and_csrf(request, user)
+    try:
+        _engine(request).update_notes(credential_id, _text(form, "notes"))
+    except CredentialNotFoundError:
+        raise HTTPException(status_code=404, detail="Credential not found.") from None
+    except CredentialValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    return _redirect(f"/admin/credentials/{credential_id}?notice=notes_updated")
+
+
+@router.post("/admin/credentials/{credential_id}/max-uses")
+async def credential_update_max_uses(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> RedirectResponse:
+    form = await _form_and_csrf(request, user)
+    raw = _text(form, "max_uses").strip()
+    try:
+        max_uses = int(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="max_uses must be a positive integer") from None
+    try:
+        _engine(request).update_max_uses(credential_id, max_uses)
+    except CredentialNotFoundError:
+        raise HTTPException(status_code=404, detail="Credential not found.") from None
+    except CredentialValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    return _redirect(f"/admin/credentials/{credential_id}?notice=max_uses_updated")
 
 
 @router.post("/admin/credentials/{credential_id}/regenerate", response_class=HTMLResponse)
