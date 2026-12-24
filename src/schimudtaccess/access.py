@@ -13,6 +13,7 @@ from schimudtaccess.action_dispatch import (
     ActionResult,
     CooldownStore,
     DispatchReport,
+    FailureActionBudget,
 )
 from schimudtaccess.actions import ActionPlan, ActionSetStore, ActionStoreError
 from schimudtaccess.config import Settings
@@ -61,6 +62,7 @@ class AccessController:
         action_store: ActionSetStore,
         dispatcher: ActionDispatcher,
         cooldowns: CooldownStore,
+        failure_budget: FailureActionBudget,
         runtime: RuntimeState,
         publisher: Publisher | None = None,
         clock: Callable[[], datetime] = utc_now,
@@ -70,6 +72,7 @@ class AccessController:
         self._actions = action_store
         self._dispatcher = dispatcher
         self._cooldowns = cooldowns
+        self._failure_budget = failure_budget
         self._runtime = runtime
         self._publisher: Publisher = publisher if publisher is not None else NullPublisher()
         self._clock = clock
@@ -180,7 +183,7 @@ class AccessController:
                     self._runtime.set_service_healthy(False)
                 else:
                     self._runtime.set_service_healthy(True)
-                report = self._run_dispatch(
+                report = self._run_failure_dispatch(
                     failure_plan,
                     audit_event_id=audit_id,
                     fingerprint=fingerprint,
@@ -294,7 +297,7 @@ class AccessController:
                     candidate.fingerprint,
                 )
             else:
-                report = self._run_dispatch(
+                report = self._run_failure_dispatch(
                     failure_plan,
                     audit_event_id=audit_id,
                     fingerprint=candidate.fingerprint,
@@ -353,6 +356,55 @@ class AccessController:
             candidate.fingerprint,
         )
         return AccessOutcome(False, None, None, suppressed=True)
+
+    def _run_failure_dispatch(
+        self,
+        plan: ActionPlan | None,
+        *,
+        audit_event_id: int | None,
+        fingerprint: str,
+        now: datetime,
+        stopped: bool,
+    ) -> DispatchReport | None:
+        if plan is None or stopped:
+            return self._run_dispatch(
+                plan,
+                audit_event_id=audit_event_id,
+                fingerprint=fingerprint,
+                now=now,
+                stopped=stopped,
+            )
+        allowed = self._failure_budget.consume(
+            cost=len(plan.actions),
+            limit=self._settings.failure_action_max_invocations,
+            window_seconds=self._settings.failure_action_window_seconds,
+            now=now,
+        )
+        if not allowed:
+            logger.warning(
+                "failure action throttled by global budget fingerprint=%s action_set=%s "
+                "invocations=%d limit=%d window_seconds=%g",
+                fingerprint,
+                plan.name,
+                len(plan.actions),
+                self._settings.failure_action_max_invocations,
+                self._settings.failure_action_window_seconds,
+            )
+            report = self._dispatcher.throttle(
+                plan,
+                audit_event_id=audit_event_id,
+                credential_fingerprint=fingerprint,
+                at=now,
+            )
+            self._runtime.record_action(ensure_utc(self._clock()), report.result.value)
+            return report
+        return self._run_dispatch(
+            plan,
+            audit_event_id=audit_event_id,
+            fingerprint=fingerprint,
+            now=now,
+            stopped=stopped,
+        )
 
     def _run_dispatch(
         self,

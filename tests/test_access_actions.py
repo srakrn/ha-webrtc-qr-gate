@@ -11,6 +11,7 @@ from schimudtaccess.action_dispatch import (
     ActionResult,
     CooldownStore,
     DispatchLedger,
+    FailureActionBudget,
     TriggerOutcome,
 )
 from schimudtaccess.actions import ActionSetStore
@@ -107,6 +108,7 @@ class Harness:
             action_store=self.store,
             dispatcher=ActionDispatcher(client=self.client, ledger=DispatchLedger(self.database)),
             cooldowns=CooldownStore(self.database),
+            failure_budget=FailureActionBudget(self.database),
             runtime=self.runtime,
             publisher=self.publisher,
             clock=self.clock,
@@ -329,3 +331,63 @@ def test_in_flight_claim_blocks_rescan_even_after_cooldown_elapsed(tmp_path: Pat
     allowed = harness.controller.handle_candidate(candidate)
     assert allowed.authorised is True
     assert len(client.calls) == 4
+
+
+def test_global_failure_budget_throttles_unique_fake_credentials(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        dry_run=False,
+        failure_action_max_invocations=1,
+        failure_action_window_seconds=60,
+    )
+    harness = Harness(tmp_path, settings=settings)
+    first = CredentialCandidate(token_hash=token_hash("unknown-one"))
+    second = CredentialCandidate(token_hash=token_hash("unknown-two"))
+    third = CredentialCandidate(token_hash=token_hash("unknown-three"))
+
+    accepted = harness.controller.handle_candidate(first)
+    assert accepted.action_result == "accepted"
+    assert harness.client.calls == ["automation.announce_unknown_pass"]
+
+    throttled = harness.controller.handle_candidate(second)
+    assert throttled.authorised is False
+    assert throttled.reason is DenialReason.UNKNOWN_CREDENTIAL
+    assert throttled.action_set == "Unmatched scan"
+    assert throttled.action_result == "throttled"
+    assert harness.client.calls == ["automation.announce_unknown_pass"]
+    assert harness.runtime.snapshot().total_denied_accesses == 2
+    assert harness.runtime.snapshot().last_action_result == "throttled"
+    events = harness.engine.list_audit_events(limit=2)
+    assert events[0].action_set == "Unmatched scan"
+    assert events[0].action_result == "throttled"
+    with harness.database.connection() as conn:
+        attempt = conn.execute(
+            "SELECT result, detail FROM action_attempts ORDER BY completed_at DESC LIMIT 1"
+        ).fetchone()
+    assert attempt["result"] == "throttled"
+    assert "budget exhausted" in attempt["detail"]
+
+    harness.clock.value = T0 + timedelta(seconds=60)
+    recovered = harness.controller.handle_candidate(third)
+    assert recovered.action_result == "accepted"
+    assert len(harness.client.calls) == 2
+
+
+def test_suppressed_and_authorised_scans_do_not_consume_failure_budget(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        dry_run=False,
+        failure_action_max_invocations=2,
+        failure_action_window_seconds=60,
+    )
+    harness = Harness(tmp_path, settings=settings)
+    _issued, credential = harness.credential()
+    assert harness.controller.handle_candidate(credential).action_result == "accepted"
+
+    failure = CredentialCandidate(token_hash=token_hash("unknown-one"))
+    assert harness.controller.handle_candidate(failure).action_result == "accepted"
+    assert harness.controller.handle_candidate(failure).suppressed is True
+    other = CredentialCandidate(token_hash=token_hash("unknown-two"))
+    assert harness.controller.handle_candidate(other).action_result == "accepted"
+    third = CredentialCandidate(token_hash=token_hash("unknown-three"))
+    assert harness.controller.handle_candidate(third).action_result == "throttled"

@@ -125,6 +125,8 @@ class Settings(BaseSettings, LensCorrection):
     ha_verify_tls: bool = True
     ha_timeout_seconds: float = 5.0
     dispatch_in_flight_seconds: float = 30.0
+    failure_action_max_invocations: int = 10
+    failure_action_window_seconds: float = 60.0
 
     # MQTT (Phase 3)
     mqtt_host: str = ""
@@ -265,6 +267,7 @@ class Settings(BaseSettings, LensCorrection):
     @field_validator(
         "ha_timeout_seconds",
         "dispatch_in_flight_seconds",
+        "failure_action_window_seconds",
         "mqtt_publish_interval_seconds",
         "oidc_timeout_seconds",
     )
@@ -272,6 +275,13 @@ class Settings(BaseSettings, LensCorrection):
     def _validate_positive_latency(cls, value: float) -> float:
         if value <= 0:
             raise ValueError("timeout and interval values must be positive")
+        return value
+
+    @field_validator("failure_action_max_invocations")
+    @classmethod
+    def _validate_failure_action_limit(cls, value: int) -> int:
+        if isinstance(value, bool) or not 1 <= value <= 10000:
+            raise ValueError("failure_action_max_invocations must be between 1 and 10000")
         return value
 
     @field_validator("mqtt_port")

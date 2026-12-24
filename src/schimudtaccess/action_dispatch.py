@@ -26,6 +26,7 @@ class ActionResult(StrEnum):
     REJECTED = "rejected"
     AMBIGUOUS = "ambiguous"
     SKIPPED = "skipped"
+    THROTTLED = "throttled"
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,6 +317,41 @@ class ActionDispatcher:
         self._ledger.complete(dispatch_id, at=ensure_utc(utc_now()))
         return DispatchReport(plan.name, tuple(attempts), ha_reachable)
 
+    def throttle(
+        self,
+        plan: ActionPlan,
+        *,
+        audit_event_id: int | None,
+        credential_fingerprint: str,
+        at: datetime,
+    ) -> DispatchReport:
+        """Record that a failure action was withheld by the global budget."""
+        timestamp = ensure_utc(at)
+        detail = "global failure-action budget exhausted; not attempted"
+        attempts = tuple(
+            ActionAttempt(position, action, ActionResult.THROTTLED, detail)
+            for position, action in enumerate(plan.actions, start=1)
+        )
+        try:
+            dispatch_id = self._ledger.start(
+                audit_event_id=audit_event_id,
+                credential_fingerprint=credential_fingerprint,
+                plan=plan,
+                at=timestamp,
+            )
+            for attempt in attempts:
+                self._ledger.finish_attempt(
+                    dispatch_id,
+                    attempt.position,
+                    result=attempt.result,
+                    detail=attempt.detail,
+                    at=ensure_utc(utc_now()),
+                )
+            self._ledger.complete(dispatch_id, at=ensure_utc(utc_now()))
+        except DispatchLedgerError:
+            pass
+        return DispatchReport(plan.name, attempts, None)
+
     def _invoke(self, action: Action) -> TriggerOutcome:
         try:
             if isinstance(action, AutomationAction):
@@ -438,3 +474,67 @@ class CooldownStore:
                 )
         except Exception as exc:
             logger.error("could not release cooldown claim: %s", type(exc).__name__)
+
+
+class FailureActionBudget:
+    """Persistent global limit on failure-action invocations per time window.
+
+    Per-credential cooldowns stop repeated scans of one code. This budget bounds
+    the total number of automation triggers a stream of unique, valid-looking
+    fake credentials can cause. Window state is committed before dispatch and
+    survives service restart.
+    """
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    def consume(
+        self,
+        *,
+        cost: int,
+        limit: int,
+        window_seconds: float,
+        now: datetime,
+    ) -> bool:
+        if cost < 1 or limit < 1 or window_seconds <= 0:
+            return False
+        current = ensure_utc(now).timestamp()
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                row = conn.execute(
+                    "SELECT window_started_at, used FROM failure_action_budget WHERE id = 1"
+                ).fetchone()
+                if row is None or current - float(row["window_started_at"]) >= window_seconds:
+                    started, used = current, 0
+                else:
+                    started, used = float(row["window_started_at"]), int(row["used"])
+                if used + cost > limit:
+                    conn.execute(
+                        """
+                        INSERT INTO failure_action_budget (id, window_started_at, used)
+                        VALUES (1, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            window_started_at = excluded.window_started_at,
+                            used = excluded.used
+                        """,
+                        (started, used),
+                    )
+                    return False
+                used += cost
+                conn.execute(
+                    """
+                    INSERT INTO failure_action_budget (id, window_started_at, used)
+                    VALUES (1, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        window_started_at = excluded.window_started_at,
+                        used = excluded.used
+                    """,
+                    (started, used),
+                )
+                return True
+        except Exception as exc:
+            logger.error(
+                "failure-action budget unavailable; suppressing dispatch error=%s",
+                type(exc).__name__,
+            )
+            return False

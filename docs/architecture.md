@@ -182,7 +182,8 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   set before reserving anything. An authorised scan claims a persistent SQLite
   cooldown/in-flight row keyed by credential hash, atomically redeems usage,
   dispatches the pinned action plan and records each result. Known denials can
-  dispatch a configured failure action set under the same cooldown mechanism.
+  dispatch a configured failure action set under the same cooldown mechanism,
+  subject to a persistent global budget on failure-action invocations.
   Missing action sets fail closed without consuming usage. Dry-run and
   suppressed scans dispatch nothing; suppressed scans also consume no use and
   add no denial audit row.

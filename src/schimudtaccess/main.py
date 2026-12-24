@@ -14,6 +14,7 @@ from schimudtaccess.action_dispatch import (
     ActionDispatcher,
     CooldownStore,
     DispatchLedger,
+    FailureActionBudget,
     HttpAutomationClient,
 )
 from schimudtaccess.actions import ActionSetStore
@@ -71,6 +72,7 @@ def _build_services(
 
     action_store = ActionSetStore(credential_engine.database)
     cooldowns = CooldownStore(credential_engine.database)
+    failure_budget = FailureActionBudget(credential_engine.database)
     dispatcher = ActionDispatcher(
         client=HttpAutomationClient(settings),
         ledger=DispatchLedger(credential_engine.database),
@@ -105,6 +107,7 @@ def _build_services(
         action_store=action_store,
         dispatcher=dispatcher,
         cooldowns=cooldowns,
+        failure_budget=failure_budget,
         runtime=runtime,
         publisher=publisher,
     )

@@ -84,6 +84,7 @@ _ACTION_RESULT_LABELS = {
     "rejected": "Rejected",
     "ambiguous": "Outcome unknown",
     "skipped": "Not attempted",
+    "throttled": "Throttled",
 }
 
 
@@ -163,6 +164,10 @@ def _services(request: Request) -> tuple[Settings, AuthService, RuntimeState, Sc
         app.state.runtime,
         app.state.scanner_supervisor,
     )
+
+
+def _settings(request: Request) -> Settings:
+    return cast(Settings, request.app.state.settings)
 
 
 def _engine(request: Request) -> Any:
@@ -662,6 +667,8 @@ def actions_list(request: Request, user: AdminUser) -> HTMLResponse:
             failure_reasons=list(FAILURE_REASONS),
             failure_bindings=bindings,
             enabled_action_sets=enabled_sets,
+            failure_action_max_invocations=_settings(request).failure_action_max_invocations,
+            failure_action_window_seconds=_settings(request).failure_action_window_seconds,
             failure_reason_label=lambda value: _label_filter(value, _DENIAL_REASON_LABELS),
             error=error_message,
         ),

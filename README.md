@@ -175,7 +175,9 @@ SchimudtACCESS is a physical security system, not a convenience automation.
   authorise a validity/schedule check and select one action set.
 - Each credential has a persistent cooldown. A repeated scan within the action
   set's cooldown, or while a dispatch is still in flight, does not consume a use
-  or invoke another action, including after a service restart.
+  or invoke another action, including after a service restart. Failure-action
+  automations also have a persistent global invocation budget so unique fake
+  credentials cannot trigger them without limit.
 - The admin UI defaults to OIDC with admin-group membership. Local mode uses
   a password hash and optional TOTP. Both modes use CSRF protection and signed
   `HttpOnly` cookies, and fail closed when unconfigured.

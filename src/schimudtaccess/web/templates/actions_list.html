@@ -49,7 +49,7 @@
 
 <section class="panel">
   <h2>Failure actions</h2>
-  <p class="help">These actions run when a valid-looking SchimudtAccess credential is denied. Anyone can present such a credential, so do <strong>not</strong> bind an automation that can open physical access here.</p>
+  <p class="help">These actions run when a valid-looking SchimudtAccess credential is denied. Anyone can present such a credential, so do <strong>not</strong> bind an automation that can open physical access here. Failure invocations share a global budget of {{ failure_action_max_invocations }} automation invocation{{ "" if failure_action_max_invocations == 1 else "s" }} per {{ "%g" | format(failure_action_window_seconds) }} seconds; excess attempts are recorded as throttled without calling Home Assistant.</p>
   {% for reason in failure_reasons %}
   {% set binding = failure_bindings.get(reason) %}
   <form method="post" action="/admin/actions/failures/{{ reason.value }}" class="form-row">

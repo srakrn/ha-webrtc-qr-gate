@@ -437,6 +437,39 @@ MIGRATIONS: tuple[Migration, ...] = (
             "DROP TABLE action_dispatches_backup",
         ),
     ),
+    Migration(
+        7,
+        "failure_action_budget",
+        (
+            """
+            CREATE TABLE action_attempts_v2 (
+                dispatch_id TEXT NOT NULL REFERENCES action_dispatches(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL CHECK (position >= 1),
+                action_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                target TEXT NOT NULL,
+                result TEXT NOT NULL CHECK (
+                    result IN (
+                        'pending', 'accepted', 'rejected', 'ambiguous', 'skipped', 'throttled'
+                    )
+                ),
+                detail TEXT NOT NULL DEFAULT '',
+                completed_at TEXT,
+                PRIMARY KEY (dispatch_id, position)
+            )
+            """,
+            "INSERT INTO action_attempts_v2 SELECT * FROM action_attempts",
+            "DROP TABLE action_attempts",
+            "ALTER TABLE action_attempts_v2 RENAME TO action_attempts",
+            """
+            CREATE TABLE failure_action_budget (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                window_started_at REAL NOT NULL,
+                used INTEGER NOT NULL CHECK (used >= 0)
+            )
+            """,
+        ),
+    ),
 )
 
 

@@ -24,6 +24,8 @@ Read this file, [ROADMAP.md](ROADMAP.md) and the current phase before changing c
   ADR 0005/0006/0010). It defaults to `dry_run=true`; no physical gate
   actuation is approved. With `dry_run=false`, authorised scans invoke the
   assigned action set and its Home Assistant automation triggers exactly once.
+  Failure-action invocations are bounded by a persistent global per-window
+  budget; excess attempts are audited as throttled without invoking HA.
 - The credential engine (`schimudtaccess.credentials` and `schimudtaccess.db`)
   provides SQLite migrations, secure token issuance (hashes only), credential
   types and validation, expiry/revocation/usage limits, recurring windows,

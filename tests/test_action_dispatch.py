@@ -176,3 +176,25 @@ def test_finishing_claim_keeps_cooldown_but_allows_after_long_action_ends(tmp_pa
         )
         is not None
     )
+
+
+def test_failure_action_budget_is_atomic_costed_and_persistent(tmp_path: Path) -> None:
+    from schimudtaccess.action_dispatch import FailureActionBudget
+
+    database = Database(tmp_path / "state.db")
+    database.migrate()
+    budget = FailureActionBudget(database)
+
+    assert budget.consume(cost=2, limit=5, window_seconds=60, now=T0) is True
+    assert budget.consume(cost=2, limit=5, window_seconds=60, now=T0) is True
+    assert budget.consume(cost=2, limit=5, window_seconds=60, now=T0) is False
+    assert (
+        FailureActionBudget(database).consume(
+            cost=2, limit=5, window_seconds=60, now=T0 + timedelta(seconds=59)
+        )
+        is False
+    )
+    assert (
+        budget.consume(cost=2, limit=5, window_seconds=60, now=T0 + timedelta(seconds=60)) is True
+    )
+    assert budget.consume(cost=6, limit=5, window_seconds=60, now=T0) is False

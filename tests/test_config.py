@@ -127,6 +127,8 @@ def test_phase3_and_4_defaults() -> None:
 
     assert not hasattr(settings, "actions_config_path")
     assert settings.dispatch_in_flight_seconds == 30.0
+    assert settings.failure_action_max_invocations == 10
+    assert settings.failure_action_window_seconds == 60.0
     assert settings.mqtt_discovery_prefix == "homeassistant"
     assert settings.mqtt_topic_prefix == "schimudtaccess"
     assert settings.mqtt_configured is False
@@ -140,6 +142,9 @@ def test_phase3_and_4_defaults() -> None:
     [
         {"ha_timeout_seconds": 0},
         {"dispatch_in_flight_seconds": 0},
+        {"failure_action_max_invocations": 0},
+        {"failure_action_max_invocations": 10001},
+        {"failure_action_window_seconds": 0},
         {"ha_url": "ftp://home.test"},
         {"oidc_issuer": "not-a-url"},
         {"oidc_redirect_uri": "javascript:alert(1)"},

@@ -42,6 +42,18 @@ that cannot be authorised.
 Anyone can present a valid-looking credential, so the failure binding page
 warns against choosing an automation that can open physical access.
 
+Per-credential cooldowns do not bound an attacker who generates unique
+valid-looking credentials. Failure-action invocations therefore also share a
+persistent global budget, configured by
+`SCHIMUDTACCESS_FAILURE_ACTION_MAX_INVOCATIONS` (default 10) per
+`SCHIMUDTACCESS_FAILURE_ACTION_WINDOW_SECONDS` (default 60). A dispatch is
+charged for every automation it would invoke; if it does not fit, none of its
+automations are called. The denial, audit row, event and ledger record remain,
+with result `throttled`. The budget survives restarts, is never refunded, and
+is not cleared by per-credential cooldowns or configuration edits. Budget
+exhaustion is logged at warning level and visible as the last action result.
+Successful authorised dispatches do not consume this budget.
+
 ## Cooldowns
 
 The cooldown key is the credential fingerprint. The claim is committed in
