@@ -42,3 +42,6 @@ data/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Local project skills (machine-specific)
+/.opencode/skills/
