@@ -31,6 +31,7 @@ is served. Unauthenticated GETs redirect to login; unauthenticated POSTs return
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/healthz` | Liveness only: `{"status":"ok"}` |
+| GET | `/readyz` | Credential storage readiness: `{"status":"ready"}` or HTTP 503 |
 | GET | `/auth/login` | Start OIDC login / show configuration help |
 | GET | `/auth/callback` | OIDC authorization-code callback |
 | POST | `/auth/logout` | Clear local session (CSRF) |

@@ -270,3 +270,14 @@ class Database:
         except sqlite3.Error as exc:
             raise DatabaseUnavailableError("cannot read schema versions") from exc
         return tuple(int(row["version"]) for row in rows)
+
+    def check_writable(self) -> None:
+        """Check the credential and audit tables without changing any rows."""
+        try:
+            with self.transaction(immediate=True) as conn:
+                conn.execute("UPDATE credentials SET use_count = use_count WHERE 0")
+                conn.execute(
+                    "UPDATE audit_events SET gate_command_result = gate_command_result WHERE 0"
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseUnavailableError("credential storage is not writable") from exc

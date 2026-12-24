@@ -65,9 +65,12 @@ def test_lifespan_migrates_database_and_exposes_engine(monkeypatch, tmp_path) ->
 
     with TestClient(application) as client:
         response = client.get("/healthz")
+        ready = client.get("/readyz")
         engine = application.state.credential_engine
 
     assert response.status_code == 200
+    assert ready.status_code == 200
+    assert ready.json() == {"status": "ready"}
     assert engine.database.schema_versions() == (1, 2)
     assert (tmp_path / "state.db").exists()
 
@@ -79,11 +82,14 @@ def test_lifespan_keeps_health_up_when_database_unavailable(monkeypatch, tmp_pat
 
     with TestClient(application) as client:
         response = client.get("/healthz")
+        ready = client.get("/readyz")
         engine = application.state.credential_engine
         decision = engine.evaluate("a" * 64, "carport_gate")
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+    assert ready.status_code == 503
+    assert ready.json() == {"status": "unavailable"}
     assert decision.authorised is False
     assert decision.reason.value == "engine_unavailable"
 

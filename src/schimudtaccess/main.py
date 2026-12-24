@@ -6,12 +6,14 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from schimudtaccess.access import AccessController
 from schimudtaccess.auth import AuthService
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import CredentialEngine, CredentialStoreError
+from schimudtaccess.db import DatabaseError
 from schimudtaccess.gate import GateController, build_gate_controller
 from schimudtaccess.publisher import (
     MqttPublisher,
@@ -40,13 +42,16 @@ def _build_services(
 ]:
     runtime = RuntimeState()
     credential_engine = CredentialEngine.from_settings(settings)
+    app.state.storage_initialised = False
     try:
         credential_engine.migrate()
     except Exception:
         # Credential operations fail closed on storage errors; the health
         # endpoint and scanner diagnostics remain available.
         logger.exception("database migration failed; credential operations will fail closed")
+        runtime.set_service_healthy(False)
     else:
+        app.state.storage_initialised = True
         try:
             removed = credential_engine.prune_audit_events(settings.audit_retention_days)
             if removed:
@@ -157,7 +162,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 reporter.start()
             if isinstance(publisher, MqttPublisher):
                 publisher.start()
-            if current_settings.scanner_enabled:
+            if current_settings.scanner_enabled and application.state.storage_initialised:
                 scanner_supervisor.enable()
             yield
         finally:
@@ -177,6 +182,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def healthz() -> dict[str, str]:
         """Liveness probe. Must never expose sensitive information."""
         return {"status": "ok"}
+
+    @app.get("/readyz")
+    def readyz(request: Request) -> JSONResponse:
+        """Report storage readiness without exposing configuration or errors."""
+        if getattr(request.app.state, "storage_initialised", False):
+            engine: CredentialEngine = request.app.state.credential_engine
+            try:
+                engine.database.check_writable()
+            except DatabaseError:
+                pass
+            else:
+                return JSONResponse({"status": "ready"})
+        return JSONResponse({"status": "unavailable"}, status_code=503)
 
     return app
 

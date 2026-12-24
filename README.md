@@ -110,10 +110,15 @@ The admin interface is served by `make run` at `http://127.0.0.1:8000/admin`
 docker compose up --build -d
 ```
 
-The container runs as a non-root user, stores persistent data in `./data` on the
-host and exposes the service on port 8000. Keep the interface reachable only from
-the LAN/VPN; never expose it publicly. See the deployment runbook in `docs/` once
-it is written.
+The container runs as UID `10001`, stores its database in the Compose `data`
+volume and publishes `127.0.0.1:8000` by default. To bind directly to a LAN/VPN
+address, set `SCHIMUDTACCESS_COMPOSE_BIND_IP` to that host address.
+
+**Upgrading an existing Compose deployment:** before starting the new
+configuration, set `SCHIMUDTACCESS_COMPOSE_DATA_SOURCE=./data` in `.env` to
+keep the existing database and audit history. Any bind-mounted data directory
+must be writable by UID `10001`. Compose checks `/readyz` for storage readiness;
+`/healthz` checks process liveness.
 
 ## Security notes
 
