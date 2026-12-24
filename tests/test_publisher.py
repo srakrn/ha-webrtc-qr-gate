@@ -79,7 +79,8 @@ def snapshot(**overrides: Any) -> RuntimeSnapshot:
         "last_denied_access_at": None,
         "total_successful_accesses": 3,
         "total_denied_accesses": 2,
-        "last_gate_confirmed_at": T0,
+        "last_action_at": T0,
+        "last_action_result": "accepted",
         "ha_connected": True,
         "service_healthy": True,
     }
@@ -134,13 +135,14 @@ def test_state_messages_and_access_event_payload() -> None:
         access_point="carport_gate",
         authorised=True,
         denial_reason=None,
-        gate_command_result="submitted",
-        gate_confirmed_at=None,
+        action_set="carport_entry",
+        action_result="accepted",
     )
     payload = json.loads(access_event_payload(event))
     assert payload["audit_event_id"] == 7
     assert payload["credential_id"] == "cred-1"
-    assert payload["gate_command_result"] == "submitted"
+    assert payload["action_set"] == "carport_entry"
+    assert payload["action_result"] == "accepted"
     assert "token" not in payload
 
 
@@ -194,14 +196,10 @@ def test_mqtt_publisher_events_only_when_connected_and_close() -> None:
         access_point="carport_gate",
         authorised=False,
         denial_reason="revoked",
-        gate_command_result=None,
-        gate_confirmed_at=None,
     )
     publisher.publish_access_event(event)
-    publisher.publish_gate_confirmation(event)
     topics = [item[0] for item in client.published]
     assert "schimudtaccess/event/access" in topics
-    assert "schimudtaccess/event/gate" in topics
     event_publishes = [
         item for item in client.published if item[0].startswith("schimudtaccess/event/")
     ]
@@ -229,9 +227,6 @@ def test_status_reporter_publishes_snapshot() -> None:
             published.append(item)
 
         def publish_access_event(self, event: AccessEvent) -> None:
-            return None
-
-        def publish_gate_confirmation(self, event: AccessEvent) -> None:
             return None
 
         def close(self) -> None:

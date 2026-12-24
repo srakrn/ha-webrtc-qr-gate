@@ -10,11 +10,17 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from schimudtaccess.access import AccessController
+from schimudtaccess.action_config import ActionRegistry
+from schimudtaccess.action_dispatch import (
+    ActionDispatcher,
+    CooldownStore,
+    DispatchLedger,
+    HttpAutomationClient,
+)
 from schimudtaccess.auth import AuthService
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import CredentialEngine, CredentialStoreError
 from schimudtaccess.db import DatabaseError
-from schimudtaccess.gate import GateController, build_gate_controller
 from schimudtaccess.publisher import (
     MqttPublisher,
     NullPublisher,
@@ -33,7 +39,7 @@ def _build_services(
 ) -> tuple[
     CredentialEngine,
     RuntimeState,
-    GateController,
+    ActionRegistry,
     Publisher,
     AccessController,
     ScannerSupervisor,
@@ -63,7 +69,12 @@ def _build_services(
         except CredentialStoreError:
             logger.warning("could not load initial audit counters")
 
-    gate_controller = build_gate_controller(settings)
+    action_registry = ActionRegistry(settings.actions_config_path)
+    cooldowns = CooldownStore(credential_engine.database)
+    dispatcher = ActionDispatcher(
+        client=HttpAutomationClient(settings),
+        ledger=DispatchLedger(credential_engine.database),
+    )
 
     def on_scanner_command(enable: bool) -> None:
         supervisor = getattr(app.state, "scanner_supervisor", None)
@@ -91,7 +102,9 @@ def _build_services(
     access_controller = AccessController(
         settings=settings,
         engine=credential_engine,
-        gate_controller=gate_controller,
+        action_registry=action_registry,
+        dispatcher=dispatcher,
+        cooldowns=cooldowns,
         runtime=runtime,
         publisher=publisher,
     )
@@ -104,23 +117,15 @@ def _build_services(
 
     reporter: StatusReporter | None = None
     if mqtt_publisher is not None:
-
-        def refresh_gate_health() -> None:
-            try:
-                runtime.set_ha_connected(gate_controller.health())
-            except Exception:
-                runtime.set_ha_connected(False)
-
         reporter = StatusReporter(
             publisher=mqtt_publisher,
             get_snapshot=runtime.snapshot,
             interval_seconds=settings.mqtt_publish_interval_seconds,
-            on_tick=refresh_gate_health,
         )
     return (
         credential_engine,
         runtime,
-        gate_controller,
+        action_registry,
         publisher,
         access_controller,
         scanner_supervisor,
@@ -138,7 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         (
             credential_engine,
             runtime,
-            gate_controller,
+            action_registry,
             publisher,
             access_controller,
             scanner_supervisor,
@@ -148,7 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.settings = current_settings
         application.state.credential_engine = credential_engine
         application.state.runtime = runtime
-        application.state.gate_controller = gate_controller
+        application.state.action_registry = action_registry
         application.state.publisher = publisher
         application.state.access_controller = access_controller
         application.state.auth = auth
@@ -169,8 +174,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if reporter is not None:
                 reporter.stop()
             scanner_supervisor.shutdown()
-            access_controller.close()
-            gate_controller.close()
             publisher.close()
             auth.close()
 

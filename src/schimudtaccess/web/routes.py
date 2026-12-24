@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from schimudtaccess.action_config import ActionRegistry
 from schimudtaccess.auth import (
     AuthenticationError,
     AuthNotConfiguredError,
@@ -36,7 +37,6 @@ from schimudtaccess.credentials import (
     CredentialValidationError,
 )
 from schimudtaccess.db import Database, DatabaseError
-from schimudtaccess.gate import GateController
 from schimudtaccess.local_auth import LOGIN_WINDOW_SECONDS, LoginRateLimited
 from schimudtaccess.passes import html_data_uri, qr_data_uri, qr_svg_data_uri, qr_svg_text
 from schimudtaccess.runtime import RuntimeState, system_resources
@@ -70,15 +70,17 @@ _DENIAL_REASON_LABELS = {
     "access_point_not_permitted": "Access point not permitted",
     "outside_schedule": "Outside schedule",
     "engine_unavailable": "Credential storage unavailable",
+    "action_set_unavailable": "Action set unavailable",
     "gate_not_closed": "Gate not closed",
     "gate_state_unknown": "Gate state unknown",
     "gate_state_unavailable": "Gate state unavailable",
 }
-_GATE_RESULT_LABELS = {
-    "cancelled": "Not sent",
-    "submitted": "Sent",
-    "failed": "Failed",
+_ACTION_RESULT_LABELS = {
+    "pending": "Pending",
+    "accepted": "Accepted",
+    "rejected": "Rejected",
     "ambiguous": "Outcome unknown",
+    "skipped": "Not attempted",
 }
 
 
@@ -113,11 +115,9 @@ templates.env.filters["credential_type_label"] = lambda value: _label_filter(
 templates.env.filters["denial_reason_label"] = lambda value: _label_filter(
     value, _DENIAL_REASON_LABELS
 )
-templates.env.filters["gate_result_label"] = lambda value: _label_filter(value, _GATE_RESULT_LABELS)
-templates.env.filters["gate_controller_label"] = lambda value: {
-    "home_assistant": "Home Assistant",
-    "mock": "Mock controller",
-}.get(str(value), str(value))
+templates.env.filters["action_result_label"] = lambda value: _label_filter(
+    value, _ACTION_RESULT_LABELS
+)
 
 router = APIRouter()
 
@@ -161,8 +161,8 @@ def _engine(request: Request) -> Any:
     return request.app.state.credential_engine
 
 
-def _gate(request: Request) -> GateController:
-    return cast(GateController, request.app.state.gate_controller)
+def _action_registry(request: Request) -> ActionRegistry:
+    return cast(ActionRegistry, request.app.state.action_registry)
 
 
 def _require_admin(request: Request) -> SessionUser:
@@ -451,11 +451,6 @@ async def logout(request: Request, user: AdminUser) -> RedirectResponse:
 def dashboard(request: Request, user: AdminUser) -> HTMLResponse:
     settings, _auth, runtime, _supervisor = _services(request)
     engine = _engine(request)
-    gate = _gate(request)
-    try:
-        runtime.set_ha_connected(gate.health())
-    except Exception:
-        runtime.set_ha_connected(False)
     snapshot = runtime.snapshot()
     error_message: str | None = None
     events: list[Any] = []
@@ -480,7 +475,8 @@ def dashboard(request: Request, user: AdminUser) -> HTMLResponse:
             active_credential_count=active_credential_count,
             resources=system_resources(),
             dry_run=settings.dry_run,
-            gate_controller=settings.gate_controller,
+            action_load_error=_action_registry(request).load_error,
+            action_set_count=len(_action_registry(request).configuration.action_sets),
             error=error_message,
         ),
     )
@@ -595,10 +591,13 @@ def _new_credential_context(
     error: str | None = None,
 ) -> dict[str, Any]:
     settings: Settings = request.app.state.settings
+    action_registry = _action_registry(request)
+    action_sets = sorted(action_registry.configuration.action_sets)
     values = {
         "name": "",
         "credential_type": CredentialType.PERMANENT.value,
         "permitted_access_points": settings.access_point,
+        "action_set": next(iter(action_sets), ""),
         "valid_from": "",
         "valid_until": "",
         "max_uses": "",
@@ -612,6 +611,8 @@ def _new_credential_context(
         user,
         form=values,
         credential_types=list(CredentialType),
+        action_sets=action_sets,
+        action_load_error=action_registry.load_error,
         error=error,
     )
 
@@ -631,6 +632,7 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
             "name",
             "credential_type",
             "permitted_access_points",
+            "action_set",
             "valid_from",
             "valid_until",
             "max_uses",
@@ -639,6 +641,19 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
         )
     }
     engine = _engine(request)
+    available_action_sets = _action_registry(request).configuration.action_sets
+    if values["action_set"] not in available_action_sets:
+        return _render(
+            request,
+            "credential_new.html",
+            _new_credential_context(
+                request,
+                user,
+                form=values,
+                error="Choose an action set from the active action configuration.",
+            ),
+            status_code=400,
+        )
     try:
         max_uses_raw = values["max_uses"].strip()
         max_uses: int | None = int(max_uses_raw) if max_uses_raw else None
@@ -651,6 +666,7 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
             max_uses=max_uses,
             recurring_windows=parse_recurring_windows(values["recurring_windows"]),
             notes=values["notes"],
+            action_set=values["action_set"],
         )
     except (CredentialValidationError, ValueError) as exc:
         return _render(

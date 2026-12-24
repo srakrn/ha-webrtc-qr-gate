@@ -28,6 +28,7 @@ from schimudtaccess.credentials.models import (
     Redemption,
     normalize_access_point,
     normalize_access_points,
+    normalize_action_set,
 )
 from schimudtaccess.credentials.tokens import (
     generate_token,
@@ -109,6 +110,7 @@ class CredentialEngine:
         max_uses: int | None = None,
         recurring_windows: Iterable[RecurringWindow] = (),
         notes: str = "",
+        action_set: str | None = None,
     ) -> IssuedCredential:
         now = self._now()
         try:
@@ -120,6 +122,7 @@ class CredentialEngine:
         name_value = _normalize_name(name)
         notes_value = _normalize_notes(notes)
         access_points = normalize_access_points(permitted_access_points)
+        action_set_value = normalize_action_set(action_set)
         windows = _normalize_recurring_windows(recurring_windows)
         valid_from_value = now if valid_from is None else _coerce_datetime(valid_from, "valid_from")
         valid_until_value = (
@@ -148,6 +151,7 @@ class CredentialEngine:
             max_uses=max_uses_value,
             use_count=0,
             permitted_access_points=access_points,
+            action_set=action_set_value,
             recurring_windows=windows,
             notes=notes_value,
             created_at=now,
@@ -160,9 +164,9 @@ class CredentialEngine:
                     """
                     INSERT INTO credentials (
                         id, name, token_hash, credential_type, valid_from, valid_until,
-                        max_uses, use_count, permitted_access_points, recurring_windows,
-                        notes, created_at, revoked_at, last_accessed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        max_uses, use_count, permitted_access_points, action_set,
+                        recurring_windows, notes, created_at, revoked_at, last_accessed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         credential.id,
@@ -174,6 +178,7 @@ class CredentialEngine:
                         credential.max_uses,
                         credential.use_count,
                         _encode_json(list(credential.permitted_access_points)),
+                        credential.action_set,
                         _encode_json([window.to_dict() for window in credential.recurring_windows]),
                         credential.notes,
                         format_timestamp(credential.created_at),
@@ -565,9 +570,18 @@ class CredentialEngine:
         try:
             with self._database.connection() as conn:
                 rows = conn.execute(query, params).fetchall()
+                events = [_row_to_audit_event(row) for row in rows]
+                summaries = _action_summaries(conn, [event.id for event in events])
         except (DatabaseError, sqlite3.Error) as exc:
             raise CredentialStoreError("failed to read audit events") from exc
-        return [_row_to_audit_event(row) for row in rows]
+        return [
+            replace(
+                event,
+                action_set=summaries[event.id][0] if event.id in summaries else None,
+                action_result=summaries[event.id][1] if event.id in summaries else None,
+            )
+            for event in events
+        ]
 
     def prune_audit_events(
         self,
@@ -758,6 +772,7 @@ def _row_to_credential(row: sqlite3.Row) -> Credential:
         max_uses=None if row["max_uses"] is None else int(row["max_uses"]),
         use_count=int(row["use_count"]),
         permitted_access_points=_parse_access_points(str(row["permitted_access_points"])),
+        action_set=(None if row["action_set"] is None else str(row["action_set"])),
         recurring_windows=_parse_recurring_windows(str(row["recurring_windows"])),
         notes=str(row["notes"]),
         created_at=parse_timestamp(str(row["created_at"])),
@@ -789,6 +804,35 @@ def _row_to_audit_event(row: sqlite3.Row) -> AuditEvent:
             else parse_timestamp(str(row["gate_confirmed_at"]))
         ),
     )
+
+
+def _action_summaries(
+    conn: sqlite3.Connection, audit_event_ids: list[int]
+) -> dict[int, tuple[str, str]]:
+    if not audit_event_ids:
+        return {}
+    placeholders = ",".join("?" for _ in audit_event_ids)
+    rows = conn.execute(
+        f"""
+        SELECT d.audit_event_id, d.action_set, a.result
+        FROM action_dispatches d
+        JOIN action_attempts a ON a.dispatch_id = d.id
+        WHERE d.audit_event_id IN ({placeholders})
+        ORDER BY d.started_at DESC, a.position ASC
+        """,
+        audit_event_ids,
+    ).fetchall()
+    grouped: dict[int, tuple[str, list[str]]] = {}
+    for row in rows:
+        audit_id = int(row["audit_event_id"])
+        if audit_id not in grouped:
+            grouped[audit_id] = (str(row["action_set"]), [])
+        grouped[audit_id][1].append(str(row["result"]))
+    summaries: dict[int, tuple[str, str]] = {}
+    for audit_id, (action_set, results) in grouped.items():
+        outcome = next((result for result in results if result != "accepted"), "accepted")
+        summaries[audit_id] = (action_set, outcome)
+    return summaries
 
 
 def _insert_audit(

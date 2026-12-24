@@ -41,21 +41,19 @@ def test_healthz_survives_misconfigured_embedded_scanner(monkeypatch) -> None:
     assert getattr(application.state, "scanner_thread", None) is None
 
 
-def test_non_dry_run_uses_mock_gate_controller_by_default(monkeypatch, tmp_path) -> None:
+def test_action_registry_is_exposed_without_configuration(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("SCHIMUDTACCESS_DATABASE_PATH", str(tmp_path / "state.db"))
     monkeypatch.setenv("SCHIMUDTACCESS_SCANNER_ENABLED", "false")
-    monkeypatch.setenv("SCHIMUDTACCESS_DRY_RUN", "false")
-    monkeypatch.setenv("SCHIMUDTACCESS_GATE_CONTROLLER", "mock")
     application = create_app()
 
     with TestClient(application) as client:
         response = client.get("/healthz")
         supervisor = application.state.scanner_supervisor
-        gate = application.state.gate_controller
+        registry = application.state.action_registry
 
     assert response.status_code == 200
     assert supervisor.running is False
-    assert type(gate).__name__ == "MockGateController"
+    assert registry.configuration.action_sets == {}
 
 
 def test_lifespan_migrates_database_and_exposes_engine(monkeypatch, tmp_path) -> None:
@@ -71,7 +69,7 @@ def test_lifespan_migrates_database_and_exposes_engine(monkeypatch, tmp_path) ->
     assert response.status_code == 200
     assert ready.status_code == 200
     assert ready.json() == {"status": "ready"}
-    assert engine.database.schema_versions() == (1, 2, 3, 4)
+    assert engine.database.schema_versions() == (1, 2, 3, 4, 5)
     assert (tmp_path / "state.db").exists()
 
 

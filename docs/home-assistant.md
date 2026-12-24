@@ -4,33 +4,25 @@ Status: Phase 3 implemented; MQTT requires broker connection settings and
 credentials created with approval. Physical gate actuation remains disabled by
 default and unapproved.
 
-## Gate control adapter
+## Action dispatch adapter
 
-Discovery found `cover.carport_gate` as the state-guarded template cover for
-both commands and state (ADR 0004). `HomeAssistantGateController` calls only:
+Actions are declared in the trusted TOML file described in
+[actions.md](actions.md). The current action kind triggers one existing Home
+Assistant automation through
+`POST /api/services/automation/trigger` with `{"entity_id": "automation.<name>"}`.
+The bearer token comes from `SCHIMUDTACCESS_HA_TOKEN` (`SecretStr`). Configure
+`SCHIMUDTACCESS_HA_URL`, `SCHIMUDTACCESS_HA_VERIFY_TLS=true` and
+`SCHIMUDTACCESS_HA_TIMEOUT_SECONDS=5` alongside it.
 
-- `GET /api/states/<SCHIMUDTACCESS_HA_GATE_STATE_ENTITY_ID>` for state.
-- `POST /api/services/cover/open_cover` with the configured gate entity for
-  authorised openings.
-
-It never calls close or toggle, never retries, and maps command submission
-(`submitted`), explicit HTTP rejection (`failed`) and uncertain timeout/5xx/
-transport outcomes (`ambiguous`) separately. Physical confirmation is tracked
-as an asynchronous state poll (`gate_confirmed_at`) distinct from command
-submission.
-
-Required settings when `dry_run=false` and `gate_controller=home_assistant`:
-
-- `SCHIMUDTACCESS_HA_URL`
-- `SCHIMUDTACCESS_HA_TOKEN` (least-privilege token, stored as `SecretStr`)
-- `SCHIMUDTACCESS_HA_GATE_ENTITY_ID=cover.carport_gate`
-- `SCHIMUDTACCESS_HA_GATE_STATE_ENTITY_ID=cover.carport_gate`
-- `SCHIMUDTACCESS_HA_VERIFY_TLS=true`
-- `SCHIMUDTACCESS_HA_TIMEOUT_SECONDS=5`
-
-If the HA controller is selected with incomplete configuration it fails closed
-(state unavailable, no commands). `gate_controller` defaults to `mock`, which
-never touches hardware. Do not enable physical actuation without approval.
+The service calls each listed action once, in order. HTTP 2xx means Home
+Assistant accepted the trigger; 4xx is a rejection; 5xx and transport failures
+are ambiguous and are never retried. Once accepted, the automation runs
+asynchronously in Home Assistant and its eventual outcome is not visible here.
+Automations are trusted operator code and can perform any Home Assistant action,
+including closing a gate. The former direct open-only cover adapter and gate
+state confirmation polling were removed by ADR 0013. Do not bind an automation
+that can open physical access to a failure reason an arbitrary visitor can
+trigger.
 
 ## MQTT discovery entities
 
@@ -55,7 +47,8 @@ Discovery configs are published under
 | Total denied accesses | sensor | `<prefix>/counters/denied` |
 | Service health | binary_sensor | `<prefix>/service/health` |
 | Home Assistant connected | binary_sensor | `<prefix>/home_assistant/connected` |
-| Last confirmed gate opening | sensor (timestamp) | `<prefix>/last_gate_confirmed` |
+| Last action dispatch | sensor (timestamp) | `<prefix>/last_action` |
+| Last action result | sensor | `<prefix>/last_action_result` |
 | Scanner enabled | switch | `<prefix>/scanner/enabled` |
 
 Switch command topic: `<prefix>/scanner/enabled/set` with `ON`/`OFF` to enable
@@ -64,9 +57,8 @@ JSON status snapshot is also retained at `<prefix>/status`.
 
 ## Structured access events
 
-Every active access decision publishes JSON (not retained) on
-`<prefix>/event/access`; asynchronous gate confirmations publish on
-`<prefix>/event/gate`. Example fields:
+Every active access decision and resulting action dispatch publishes JSON (not
+retained) on `<prefix>/event/access`. Example fields:
 
 ```json
 {
@@ -77,11 +69,13 @@ Every active access decision publishes JSON (not retained) on
   "access_point": "carport_gate",
   "authorised": true,
   "denial_reason": null,
-  "gate_command_result": "submitted",
-  "gate_confirmed_at": null,
-  "gate_confirmation": false
+  "action_set": "carport_entry",
+  "action_result": "accepted",
+  "action_results": [
+    {"action_id": "open_carport", "result": "accepted", "detail": "trigger accepted"}
+  ]
 }
 ```
 
 Raw credential tokens and QR payloads are never published. Home Assistant
-unavailability or MQTT disconnects never queue or replay gate-opening commands.
+unavailability or MQTT disconnects never queue or replay actions.

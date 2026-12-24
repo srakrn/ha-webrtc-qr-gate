@@ -128,8 +128,8 @@ def test_invalid_credential_engine_settings_are_rejected(values: dict[str, objec
 def test_phase3_and_4_defaults() -> None:
     settings = make_settings()
 
-    assert settings.gate_controller == "mock"
-    assert settings.gate_confirmation_timeout_seconds == 5.0
+    assert settings.actions_config_path is None
+    assert settings.dispatch_in_flight_seconds == 30.0
     assert settings.mqtt_discovery_prefix == "homeassistant"
     assert settings.mqtt_topic_prefix == "schimudtaccess"
     assert settings.mqtt_configured is False
@@ -141,11 +141,8 @@ def test_phase3_and_4_defaults() -> None:
 @pytest.mark.parametrize(
     "values",
     [
-        {"gate_controller": "direct_gpio"},
-        {"gate_confirmation_timeout_seconds": 0},
-        {"gate_confirmation_poll_seconds": 0},
-        {"gate_confirmation_timeout_seconds": 1, "gate_confirmation_poll_seconds": 2},
         {"ha_timeout_seconds": 0},
+        {"dispatch_in_flight_seconds": 0},
         {"ha_url": "ftp://home.test"},
         {"oidc_issuer": "not-a-url"},
         {"oidc_redirect_uri": "javascript:alert(1)"},

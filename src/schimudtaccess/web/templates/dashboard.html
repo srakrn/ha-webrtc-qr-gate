@@ -53,7 +53,7 @@
               <th>Credential</th>
               <th>Result</th>
               <th>Reason</th>
-              <th>Gate</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -72,7 +72,7 @@
                 {% if event.authorised %}<span class="result good">Authorised</span>{% else %}<span class="result bad">Denied</span>{% endif %}
               </td>
               <td data-label="Reason">{{ event.denial_reason | denial_reason_label if event.denial_reason else "—" }}</td>
-              <td data-label="Gate">{{ event.gate_command_result | gate_result_label }}</td>
+              <td data-label="Action">{{ event.action_result | action_result_label if event.action_result else "—" }}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -156,14 +156,14 @@
       <h2 class="rail-heading" id="recent-activity-title">Activity</h2>
       <dl class="rail-meta">
         <div><dt>Last denied</dt><dd>{{ snapshot.last_denied_access_at | localtime(timezone_name) }}</dd></div>
-        <div><dt>Last gate opening</dt><dd>{{ snapshot.last_gate_confirmed_at | localtime(timezone_name) }}</dd></div>
+        <div><dt>Last action</dt><dd>{{ snapshot.last_action_at | localtime(timezone_name) }}{% if snapshot.last_action_result %} ({{ snapshot.last_action_result | action_result_label }}){% endif %}</dd></div>
       </dl>
     </section>
 
     <details class="disclosure">
       <summary>Diagnostics</summary>
       <dl class="diagnostics">
-        <div><dt>Gate controller</dt><dd>{{ gate_controller | gate_controller_label }}</dd></div>
+        <div><dt>Action configuration</dt><dd>{% if action_load_error %}Invalid: {{ action_load_error }}{% elif action_set_count %}{{ action_set_count }} action set{{ "" if action_set_count == 1 else "s" }} loaded{% else %}Not configured{% endif %}</dd></div>
         <div><dt>Process memory</dt><dd class="num">{{ resources.process_max_rss_mib }} MiB</dd></div>
         <div><dt>Process CPU time</dt><dd class="num">{{ resources.process_cpu_seconds }} s</dd></div>
         <div><dt>Host load</dt><dd class="num">{{ resources.host_load_1m if resources.host_load_1m is not none else "n/a" }} / {{ resources.host_load_5m if resources.host_load_5m is not none else "n/a" }} / {{ resources.host_load_15m if resources.host_load_15m is not none else "n/a" }}</dd></div>

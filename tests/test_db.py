@@ -20,9 +20,9 @@ def table_names(path: Path) -> set[str]:
 def test_migrate_creates_schema_and_is_idempotent(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
 
-    assert database.migrate() == (1, 2, 3, 4)
+    assert database.migrate() == (1, 2, 3, 4, 5)
     assert database.migrate() == ()
-    assert database.schema_versions() == (1, 2, 3, 4)
+    assert database.schema_versions() == (1, 2, 3, 4, 5)
 
     reopened = Database(tmp_path / "state.db")
     assert reopened.migrate() == ()
@@ -85,8 +85,8 @@ def test_v1_database_upgrades_preserving_audit_rows(tmp_path: Path) -> None:
             ("a" * 12,),
         )
 
-    assert database.migrate() == (2, 3, 4)
-    assert database.schema_versions() == (1, 2, 3, 4)
+    assert database.migrate() == (2, 3, 4, 5)
+    assert database.schema_versions() == (1, 2, 3, 4, 5)
     with database.transaction() as conn:
         existing = conn.execute("SELECT * FROM audit_events").fetchall()
         assert len(existing) == 1

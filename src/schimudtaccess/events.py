@@ -1,4 +1,4 @@
-"""Structured access and gate event payloads safe to publish externally."""
+"""Structured access and action event payloads safe to publish externally."""
 
 from __future__ import annotations
 
@@ -10,8 +10,20 @@ from schimudtaccess.timeutils import format_timestamp
 
 
 @dataclass(frozen=True, slots=True)
+class ActionEvent:
+    """One configured action attempt without Home Assistant credentials."""
+
+    action_id: str
+    result: str
+    detail: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"action_id": self.action_id, "result": self.result, "detail": self.detail}
+
+
+@dataclass(frozen=True, slots=True)
 class AccessEvent:
-    """A single access decision/command event without raw bearer tokens."""
+    """A single access decision and its action outcomes, without raw tokens."""
 
     audit_event_id: int | None
     timestamp: datetime
@@ -20,9 +32,9 @@ class AccessEvent:
     access_point: str
     authorised: bool
     denial_reason: str | None
-    gate_command_result: str | None
-    gate_confirmed_at: datetime | None
-    gate_confirmation: bool = False
+    action_set: str | None = None
+    action_result: str | None = None
+    action_results: tuple[ActionEvent, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -33,9 +45,7 @@ class AccessEvent:
             "access_point": self.access_point,
             "authorised": self.authorised,
             "denial_reason": self.denial_reason,
-            "gate_command_result": self.gate_command_result,
-            "gate_confirmed_at": (
-                None if self.gate_confirmed_at is None else format_timestamp(self.gate_confirmed_at)
-            ),
-            "gate_confirmation": self.gate_confirmation,
+            "action_set": self.action_set,
+            "action_result": self.action_result,
+            "action_results": [result.to_dict() for result in self.action_results],
         }

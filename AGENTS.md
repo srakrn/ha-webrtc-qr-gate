@@ -11,27 +11,29 @@ Read this file, [ROADMAP.md](ROADMAP.md) and the current phase before changing c
 
 ## Current state and phase gate
 
-- The project has **Phases 3 and 4 implemented**: gate control/access flow/MQTT
-  (ADR 0008) and the server-rendered admin UI with OIDC authentication
-  (ADR 0009). Phase 0 discovery is in `docs/discovery/`; ADR 0002 waived optical
+- The project has **Phases 3 and 4 implemented**, with the gate-specific action
+  flow replaced by configurable actions (ADR 0013): the server-rendered admin UI
+  with OIDC/local authentication (ADR 0009/0012), MQTT publishing and trusted
+  TOML action sets. Phase 0 discovery is in `docs/discovery/`; ADR 0002 waived optical
   validation for v0 on the assumption QR recognition works, but the assumption
   is still unverified.
 - The scanner worker consumes go2rtc RTSP only, decodes QR codes with
   ZXing-C++, suppresses duplicate scans, reconnects, and accepts legacy
   `schimudtaccess:v1:<token>` and compact `sa:v2:<token>` payloads (see
   ADR 0005/0006/0010). It defaults to `dry_run=true`; no physical gate
-  actuation is approved. `gate_controller` defaults to `mock`; selecting
-  `home_assistant` with `dry_run=false` is an explicit physical-integration
-  opt-in requiring approval.
+  actuation is approved. With `dry_run=false`, authorised scans invoke the
+  configured action sets and Home Assistant automation triggers exactly once.
 - The credential engine (`schimudtaccess.credentials` and `schimudtaccess.db`)
   provides SQLite migrations, secure token issuance (hashes only), credential
   types and validation, expiry/revocation/usage limits, recurring windows,
   atomic redemption and audit logging (ADR 0007).
-- The gateway/access flow (`schimudtaccess.access`, `gate`, `publisher`,
-  `runtime`, `supervisor`) checks gate state, reserves usage atomically, issues
-  explicit open-only HA commands without retries, records command/confirmation
-  outcomes separately, publishes MQTT discovery/state/events, and tracks live
-  scanner status. MQTT is disabled until `SCHIMUDTACCESS_MQTT_HOST` is set.
+- The action flow (`schimudtaccess.action_config`, `action_dispatch`, `access`,
+  `publisher`, `runtime`, `supervisor`) resolves server-side action sets,
+  atomically claims persistent per-credential cooldowns, reserves usage, invokes
+  each Home Assistant automation at most once without retry, audits every
+  attempt, publishes MQTT discovery/state/events, and tracks scanner status.
+  MQTT is disabled until `SCHIMUDTACCESS_MQTT_HOST` is set. Automations can do
+  anything in Home Assistant; the service cannot guarantee open-only effects.
 - The admin UI (`schimudtaccess.web`, `auth`) serves dashboard, credential
   management, one-time QR/visitor passes and audit log under `/admin`, guarded
   by OIDC + admin group + CSRF. Admin routes fail closed (503) until a real

@@ -15,7 +15,6 @@ _HWACCEL_RE = re.compile(r"^[A-Za-z0-9_]*$")
 _ACCESS_POINT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MQTT_TOPIC_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _MQTT_TOPIC_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_/-]{0,127}$")
-_GATE_CONTROLLERS = frozenset({"mock", "home_assistant"})
 
 
 class ConfigurationError(ValueError):
@@ -122,19 +121,13 @@ class Settings(BaseSettings, LensCorrection):
     ffmpeg_path: str = "ffmpeg"
     ffmpeg_hwaccel: str = ""
 
-    # Home Assistant (Phase 3)
+    # Actions and Home Assistant automation dispatch
+    actions_config_path: Path | None = None
     ha_url: str = ""
     ha_token: SecretStr | None = None
-    ha_gate_entity_id: str = ""
-    ha_gate_state_entity_id: str = ""
     ha_verify_tls: bool = True
     ha_timeout_seconds: float = 5.0
-
-    # Gate control (Phase 3)
-    # "mock" never touches physical hardware; "home_assistant" is explicit opt-in
-    gate_controller: str = "mock"
-    gate_confirmation_timeout_seconds: float = 5.0
-    gate_confirmation_poll_seconds: float = 0.25
+    dispatch_in_flight_seconds: float = 30.0
 
     # MQTT (Phase 3)
     mqtt_host: str = ""
@@ -280,18 +273,9 @@ class Settings(BaseSettings, LensCorrection):
             raise ValueError("URL must use http:// or https://")
         return cleaned
 
-    @field_validator("gate_controller")
-    @classmethod
-    def _validate_gate_controller(cls, value: str) -> str:
-        cleaned = value.strip().lower()
-        if cleaned not in _GATE_CONTROLLERS:
-            raise ValueError("gate_controller must be 'mock' or 'home_assistant'")
-        return cleaned
-
     @field_validator(
         "ha_timeout_seconds",
-        "gate_confirmation_timeout_seconds",
-        "gate_confirmation_poll_seconds",
+        "dispatch_in_flight_seconds",
         "mqtt_publish_interval_seconds",
         "oidc_timeout_seconds",
     )
@@ -299,13 +283,6 @@ class Settings(BaseSettings, LensCorrection):
     def _validate_positive_latency(cls, value: float) -> float:
         if value <= 0:
             raise ValueError("timeout and interval values must be positive")
-        return value
-
-    @field_validator("gate_confirmation_poll_seconds")
-    @classmethod
-    def _validate_poll_interval(cls, value: float) -> float:
-        if value <= 0 or value > 10:
-            raise ValueError("gate_confirmation_poll_seconds must be between 0 and 10")
         return value
 
     @field_validator("mqtt_port")
@@ -373,10 +350,6 @@ class Settings(BaseSettings, LensCorrection):
     def _validate_relationships(self) -> Settings:
         if self.reconnect_max_seconds < self.reconnect_min_seconds:
             raise ValueError("reconnect_max_seconds must be >= reconnect_min_seconds")
-        if self.gate_confirmation_poll_seconds > self.gate_confirmation_timeout_seconds:
-            raise ValueError(
-                "gate_confirmation_poll_seconds must be <= gate_confirmation_timeout_seconds"
-            )
         return self
 
     @property

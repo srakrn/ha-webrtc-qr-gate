@@ -192,6 +192,107 @@ MIGRATIONS: tuple[Migration, ...] = (
             "INSERT INTO local_auth_state (id) VALUES (1)",
         ),
     ),
+    Migration(
+        5,
+        "configurable_actions",
+        (
+            """
+            CREATE TABLE audit_events_v3 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                credential_id TEXT REFERENCES credentials(id) ON DELETE RESTRICT,
+                credential_fingerprint TEXT NOT NULL CHECK (length(credential_fingerprint) = 12),
+                access_point TEXT NOT NULL,
+                authorization_result TEXT NOT NULL CHECK (
+                    authorization_result IN ('authorised', 'denied')
+                ),
+                denial_reason TEXT CHECK (
+                    denial_reason IS NULL OR denial_reason IN (
+                        'unknown_credential',
+                        'revoked',
+                        'not_yet_valid',
+                        'expired',
+                        'usage_limit_reached',
+                        'access_point_not_permitted',
+                        'outside_schedule',
+                        'engine_unavailable',
+                        'action_set_unavailable',
+                        'gate_not_closed',
+                        'gate_state_unknown',
+                        'gate_state_unavailable'
+                    )
+                ),
+                gate_command_result TEXT,
+                gate_confirmed_at TEXT,
+                CHECK (
+                    (authorization_result = 'authorised' AND denial_reason IS NULL)
+                    OR (authorization_result = 'denied' AND denial_reason IS NOT NULL)
+                )
+            )
+            """,
+            """
+            INSERT INTO audit_events_v3 (
+                id, timestamp, credential_id, credential_fingerprint, access_point,
+                authorization_result, denial_reason, gate_command_result, gate_confirmed_at
+            )
+            SELECT
+                id, timestamp, credential_id, credential_fingerprint, access_point,
+                authorization_result, denial_reason, gate_command_result, gate_confirmed_at
+            FROM audit_events
+            """,
+            "DROP TABLE audit_events",
+            "ALTER TABLE audit_events_v3 RENAME TO audit_events",
+            """
+            CREATE INDEX idx_audit_events_timestamp ON audit_events(timestamp DESC)
+            """,
+            """
+            CREATE INDEX idx_audit_events_credential_id ON audit_events(credential_id)
+            """,
+            "ALTER TABLE credentials ADD COLUMN action_set TEXT",
+            """
+            CREATE TABLE scan_claims (
+                token_hash TEXT PRIMARY KEY CHECK (length(token_hash) = 64),
+                claim_id TEXT NOT NULL,
+                claimed_at REAL NOT NULL,
+                cooldown_until REAL NOT NULL,
+                in_flight_until REAL NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX idx_scan_claims_expiry
+            ON scan_claims(cooldown_until, in_flight_until)
+            """,
+            """
+            CREATE TABLE action_dispatches (
+                id TEXT PRIMARY KEY,
+                audit_event_id INTEGER REFERENCES audit_events(id) ON DELETE SET NULL,
+                credential_fingerprint TEXT NOT NULL CHECK (length(credential_fingerprint) = 12),
+                action_set TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """,
+            """
+            CREATE INDEX idx_action_dispatches_audit
+            ON action_dispatches(audit_event_id)
+            """,
+            """
+            CREATE TABLE action_attempts (
+                dispatch_id TEXT NOT NULL REFERENCES action_dispatches(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL CHECK (position >= 1),
+                action_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                target TEXT NOT NULL,
+                result TEXT NOT NULL CHECK (
+                    result IN ('pending', 'accepted', 'rejected', 'ambiguous', 'skipped')
+                ),
+                detail TEXT NOT NULL DEFAULT '',
+                completed_at TEXT,
+                PRIMARY KEY (dispatch_id, position)
+            )
+            """,
+        ),
+    ),
 )
 
 

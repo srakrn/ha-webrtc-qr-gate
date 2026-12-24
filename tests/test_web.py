@@ -22,8 +22,24 @@ ADMIN_GROUP = "app_schimudtaccess_admin"
 
 
 def web_settings(tmp_path: Path, **overrides: object) -> Settings:
+    actions_path = tmp_path / "actions.toml"
+    if not actions_path.exists():
+        actions_path.write_text(
+            """version = 1
+
+[actions.open_gate]
+kind = "ha_automation"
+automation = "automation.open_carport"
+
+[action_sets.carport_entry]
+cooldown_seconds = 30
+actions = ["open_gate"]
+""",
+            encoding="utf-8",
+        )
     values: dict[str, object] = {
         "database_path": tmp_path / "state.db",
+        "actions_config_path": actions_path,
         "oidc_issuer": "https://idp.test",
         "oidc_client_id": "schimudtaccess-client",
         "oidc_client_secret": "test-client-secret",
@@ -33,7 +49,6 @@ def web_settings(tmp_path: Path, **overrides: object) -> Settings:
         "session_cookie_secure": False,
         "scanner_enabled": False,
         "dry_run": True,
-        "gate_controller": "mock",
         "timezone": "Asia/Bangkok",
     }
     values.update(overrides)
@@ -341,6 +356,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
                 "name": "Visitor One",
                 "credential_type": "temporary",
                 "permitted_access_points": "carport_gate",
+                "action_set": "carport_entry",
             },
         )
         assert without_csrf.status_code == 403
@@ -351,6 +367,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
                 "name": "Visitor One",
                 "credential_type": "temporary",
                 "permitted_access_points": "carport_gate",
+                "action_set": "carport_entry",
             },
         )
         assert with_wrong_csrf.status_code == 403
@@ -362,6 +379,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
                 "name": "Visitor One",
                 "credential_type": "temporary",
                 "permitted_access_points": "carport_gate",
+                "action_set": "carport_entry",
                 "valid_from": "",
                 "valid_until": "2027-01-01T12:00",
                 "max_uses": "",
@@ -424,6 +442,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
                 "name": "Bad",
                 "credential_type": "limited_use",
                 "permitted_access_points": "carport_gate",
+                "action_set": "carport_entry",
                 "valid_from": "",
                 "valid_until": "",
                 "max_uses": "",
@@ -490,6 +509,7 @@ def test_credential_creation_form_parses_recurring_windows(tmp_path: Path) -> No
                 "name": "Cleaner",
                 "credential_type": "recurring",
                 "permitted_access_points": "carport_gate",
+                "action_set": "carport_entry",
                 "valid_from": "",
                 "valid_until": "",
                 "max_uses": "5",

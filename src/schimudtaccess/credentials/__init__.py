@@ -15,6 +15,7 @@ from schimudtaccess.credentials.models import (
     IssuedCredential,
     RecurringWindow,
     Redemption,
+    normalize_action_set,
 )
 from schimudtaccess.credentials.tokens import (
     COMPACT_MIN_TOKEN_LENGTH,
@@ -55,6 +56,7 @@ __all__ = [
     "generate_token",
     "is_valid_legacy_token",
     "is_valid_token",
+    "normalize_action_set",
     "token_fingerprint",
     "token_hash",
 ]

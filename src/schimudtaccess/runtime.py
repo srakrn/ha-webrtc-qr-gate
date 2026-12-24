@@ -28,7 +28,8 @@ class RuntimeSnapshot:
     last_denied_access_at: datetime | None
     total_successful_accesses: int
     total_denied_accesses: int
-    last_gate_confirmed_at: datetime | None
+    last_action_at: datetime | None
+    last_action_result: str | None
     ha_connected: bool | None
     service_healthy: bool
 
@@ -56,7 +57,8 @@ class RuntimeState:
         self._last_denied_access_at: datetime | None = None
         self._total_successful_accesses = 0
         self._total_denied_accesses = 0
-        self._last_gate_confirmed_at: datetime | None = None
+        self._last_action_at: datetime | None = None
+        self._last_action_result: str | None = None
         self._ha_connected: bool | None = None
         self._service_healthy = True
 
@@ -107,9 +109,10 @@ class RuntimeState:
             self._total_denied_accesses += 1
             self._last_denied_access_at = at
 
-    def record_gate_confirmed(self, at: datetime) -> None:
+    def record_action(self, at: datetime, result: str | None) -> None:
         with self._lock:
-            self._last_gate_confirmed_at = at
+            self._last_action_at = at
+            self._last_action_result = result
 
     def set_ha_connected(self, connected: bool | None) -> None:
         with self._lock:
@@ -137,7 +140,8 @@ class RuntimeState:
                 last_denied_access_at=self._last_denied_access_at,
                 total_successful_accesses=self._total_successful_accesses,
                 total_denied_accesses=self._total_denied_accesses,
-                last_gate_confirmed_at=self._last_gate_confirmed_at,
+                last_action_at=self._last_action_at,
+                last_action_result=self._last_action_result,
                 ha_connected=self._ha_connected,
                 service_healthy=self._service_healthy,
             )

@@ -1,0 +1,27 @@
+# Copy to actions.toml (or another path) and set
+# SCHIMUDTACCESS_ACTIONS_CONFIG_PATH. Changes reload on the next scan.
+version = 1
+
+[actions.announce_visitor]
+kind = "ha_automation"
+automation = "automation.announce_visitor"
+
+[actions.open_carport]
+kind = "ha_automation"
+automation = "automation.open_carport"
+
+[actions.announce_unknown_pass]
+kind = "ha_automation"
+automation = "automation.announce_unknown_pass"
+
+[action_sets.carport_entry]
+cooldown_seconds = 30
+actions = ["announce_visitor", "open_carport"]
+
+[action_sets.unmatched_scan]
+cooldown_seconds = 60
+actions = ["announce_unknown_pass"]
+
+[failures]
+unknown_credential = "unmatched_scan"
+expired = "unmatched_scan"

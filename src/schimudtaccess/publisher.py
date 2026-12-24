@@ -28,8 +28,6 @@ class Publisher(Protocol):
 
     def publish_access_event(self, event: AccessEvent) -> None: ...
 
-    def publish_gate_confirmation(self, event: AccessEvent) -> None: ...
-
     def close(self) -> None: ...
 
 
@@ -38,9 +36,6 @@ class NullPublisher:
         return None
 
     def publish_access_event(self, event: AccessEvent) -> None:
-        return None
-
-    def publish_gate_confirmation(self, event: AccessEvent) -> None:
         return None
 
     def close(self) -> None:
@@ -172,11 +167,19 @@ def discovery_configs(settings: Settings) -> dict[str, dict[str, object]]:
             **availability,
             "device": device,
         },
-        topic("sensor", "last_gate_confirmed"): {
-            "name": "Last confirmed gate opening",
-            "unique_id": "schimudtaccess_last_gate_confirmed",
-            "state_topic": f"{prefix}/last_gate_confirmed",
+        topic("sensor", "last_action"): {
+            "name": "Last action dispatch",
+            "unique_id": "schimudtaccess_last_action",
+            "state_topic": f"{prefix}/last_action",
             "device_class": "timestamp",
+            "entity_category": "diagnostic",
+            **availability,
+            "device": device,
+        },
+        topic("sensor", "last_action_result"): {
+            "name": "Last action result",
+            "unique_id": "schimudtaccess_last_action_result",
+            "state_topic": f"{prefix}/last_action_result",
             "entity_category": "diagnostic",
             **availability,
             "device": device,
@@ -219,7 +222,8 @@ def build_state_messages(settings: Settings, snapshot: RuntimeSnapshot) -> dict[
         f"{prefix}/counters/denied": str(snapshot.total_denied_accesses),
         f"{prefix}/service/health": "ON" if snapshot.service_healthy else "OFF",
         f"{prefix}/home_assistant/connected": "ON" if snapshot.ha_connected else "OFF",
-        f"{prefix}/last_gate_confirmed": _format_timestamp_or_none(snapshot.last_gate_confirmed_at),
+        f"{prefix}/last_action": _format_timestamp_or_none(snapshot.last_action_at),
+        f"{prefix}/last_action_result": snapshot.last_action_result or "None",
     }
 
 
@@ -369,6 +373,7 @@ class MqttPublisher:
                 "total_denied_accesses": snapshot.total_denied_accesses,
                 "service_healthy": snapshot.service_healthy,
                 "ha_connected": snapshot.ha_connected,
+                "last_action_result": snapshot.last_action_result,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -378,15 +383,6 @@ class MqttPublisher:
     def publish_access_event(self, event: AccessEvent) -> None:
         if self._is_connected():
             self._publish_raw(self._event_topic, access_event_payload(event), qos=1, retain=False)
-
-    def publish_gate_confirmation(self, event: AccessEvent) -> None:
-        if self._is_connected():
-            self._publish_raw(
-                f"{self._topic_prefix}/event/gate",
-                access_event_payload(event),
-                qos=1,
-                retain=False,
-            )
 
     def _is_connected(self) -> bool:
         is_connected = getattr(self._client, "is_connected", None)

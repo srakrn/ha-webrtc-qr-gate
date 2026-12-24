@@ -58,7 +58,7 @@ def test_runtime_state_tracks_scanner_and_access_counters() -> None:
     runtime.record_worker_candidate()
     runtime.record_authorised(wall[0])
     runtime.record_denied(wall[0])
-    runtime.record_gate_confirmed(wall[0])
+    runtime.record_action(wall[0], "accepted")
     runtime.set_ha_connected(True)
 
     snapshot = runtime.snapshot()
@@ -70,7 +70,7 @@ def test_runtime_state_tracks_scanner_and_access_counters() -> None:
     assert snapshot.last_scan_at == wall[0]
     assert snapshot.total_successful_accesses == 3
     assert snapshot.total_denied_accesses == 2
-    assert snapshot.last_gate_confirmed_at == wall[0]
+    assert snapshot.last_action_at == wall[0]
     assert snapshot.ha_connected is True
     assert snapshot.service_healthy is True
 

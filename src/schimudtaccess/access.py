@@ -1,14 +1,20 @@
-"""Access control orchestration: validate, check safety, redeem, command gate."""
+"""Scan evaluation and configured action dispatch orchestration."""
 
 from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+from schimudtaccess.action_config import ActionPlan, ActionRegistry
+from schimudtaccess.action_dispatch import (
+    ActionDispatcher,
+    ActionResult,
+    CooldownStore,
+    DispatchReport,
+)
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import (
     AuditEvent,
@@ -16,10 +22,8 @@ from schimudtaccess.credentials import (
     CredentialEngine,
     CredentialStoreError,
     DenialReason,
-    GateCommandResult,
 )
-from schimudtaccess.events import AccessEvent
-from schimudtaccess.gate import GateCommandOutcome, GateController, GateState, GateStatus
+from schimudtaccess.events import AccessEvent, ActionEvent
 from schimudtaccess.publisher import NullPublisher, Publisher
 from schimudtaccess.runtime import RuntimeState
 from schimudtaccess.scanner.detector import CredentialCandidate
@@ -30,102 +34,60 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class AccessOutcome:
+    """Result of one scanner candidate.
+
+    ``suppressed`` means the credential was within its cooldown (or another
+    in-flight scan held the claim), so no validation use, failure action or
+    audit denial was recorded by this scan.
+    """
+
     authorised: bool
     reason: DenialReason | None
     audit_event_id: int | None
-    gate_command_result: str | None
-    gate_confirmed: bool
+    action_set: str | None = None
+    action_result: str | None = None
+    suppressed: bool = False
+    dispatch: DispatchReport | None = None
 
 
 class AccessController:
-    """Turns scanner candidates into audited gate decisions.
-
-    In dry-run mode only a non-mutating evaluation is logged. In active mode
-    the order is: validate (read-only), check gate state, atomically reserve
-    usage, issue one explicit open command, then attempt physical confirmation
-    asynchronously. Gate commands are never retried or queued.
-    """
+    """Evaluates scans and dispatches configured actions at most once."""
 
     def __init__(
         self,
         *,
         settings: Settings,
         engine: CredentialEngine,
-        gate_controller: GateController,
+        action_registry: ActionRegistry,
+        dispatcher: ActionDispatcher,
+        cooldowns: CooldownStore,
         runtime: RuntimeState,
         publisher: Publisher | None = None,
         clock: Callable[[], datetime] = utc_now,
-        start_confirmation_threads: bool = True,
     ) -> None:
         self._settings = settings
         self._engine = engine
-        self._gate = gate_controller
+        self._actions = action_registry
+        self._dispatcher = dispatcher
+        self._cooldowns = cooldowns
         self._runtime = runtime
         self._publisher: Publisher = publisher if publisher is not None else NullPublisher()
         self._clock = clock
         self._access_point = settings.access_point
         self._dry_run = settings.dry_run
-        self._start_confirmation_threads = start_confirmation_threads
-        self._stop = threading.Event()
-        self._threads_lock = threading.Lock()
-        self._confirmation_threads: set[threading.Thread] = set()
-
-    def close(self) -> None:
-        self._stop.set()
-        with self._threads_lock:
-            threads = list(self._confirmation_threads)
-        for thread in threads:
-            thread.join(timeout=1.5)
-
-    def wait_for_confirmations(self, timeout: float = 5.0) -> bool:
-        """Wait for pending confirmation polls; useful for shutdown and tests."""
-        deadline = time.monotonic() + timeout
-        while True:
-            with self._threads_lock:
-                threads = [thread for thread in self._confirmation_threads if thread.is_alive()]
-            if not threads:
-                return True
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            for thread in threads:
-                thread.join(timeout=min(0.1, remaining))
+        self._in_flight_seconds = settings.dispatch_in_flight_seconds
 
     def handle_candidate(
         self, candidate: CredentialCandidate, *, stop_event: threading.Event | None = None
     ) -> AccessOutcome:
-        if stop_event is not None and stop_event.is_set():
-            return AccessOutcome(False, None, None, None, False)
+        stopped = stop_event is not None and stop_event.is_set()
+        if stopped:
+            return AccessOutcome(False, None, None)
         now = ensure_utc(self._clock())
         fingerprint = candidate.fingerprint
+
         if self._dry_run:
-            try:
-                decision = self._engine.evaluate(candidate.token_hash, self._access_point, at=now)
-            except Exception as exc:
-                logger.warning(
-                    "dry-run credential evaluation failed fingerprint=%s error=%s",
-                    fingerprint,
-                    type(exc).__name__,
-                )
-                return AccessOutcome(False, DenialReason.ENGINE_UNAVAILABLE, None, None, False)
-            if decision.authorised:
-                logger.info(
-                    "dry-run credential fingerprint=%s decision=authorised (no gate action)",
-                    fingerprint,
-                )
-            else:
-                logger.info(
-                    "dry-run credential fingerprint=%s decision=denied reason=%s (no gate action)",
-                    fingerprint,
-                    decision.reason.value if decision.reason else "unknown",
-                )
-            return AccessOutcome(
-                decision.authorised,
-                decision.reason,
-                None,
-                None,
-                False,
-            )
+            return self._handle_dry_run(candidate, now)
 
         try:
             decision = self._engine.evaluate(candidate.token_hash, self._access_point, at=now)
@@ -135,296 +97,282 @@ class AccessController:
                 fingerprint,
                 type(exc).__name__,
             )
+            reason = DenialReason.ENGINE_UNAVAILABLE
             self._runtime.set_service_healthy(False)
-            event = AccessEvent(
-                audit_event_id=None,
-                timestamp=now,
-                credential_id=None,
-                credential_name=None,
-                access_point=self._access_point,
-                authorised=False,
-                denial_reason=DenialReason.ENGINE_UNAVAILABLE.value,
-                gate_command_result=None,
-                gate_confirmed_at=None,
-            )
-            self._publish_event(event)
-            return AccessOutcome(False, DenialReason.ENGINE_UNAVAILABLE, None, None, False)
+            self._publish_simple_event(now, None, None, False, reason, None)
+            return AccessOutcome(False, reason, None)
+
+        configuration = self._actions.configuration
+        if decision.reason is DenialReason.ENGINE_UNAVAILABLE:
+            self._runtime.set_service_healthy(False)
+            self._publish_simple_event(now, None, None, False, decision.reason, None)
+            return AccessOutcome(False, decision.reason, None)
 
         if not decision.authorised:
             reason = decision.reason or DenialReason.UNKNOWN_CREDENTIAL
-            audit = self._record_denial(
-                candidate.token_hash,
+            return self._deny(
+                candidate,
                 reason,
                 credential=decision.credential,
-                at=now,
+                failure_plan=configuration.failure_plan(reason),
+                now=now,
+                stop=stopped,
             )
-            self._runtime.record_denied(now)
-            self._publish_decision_event(
-                audit=audit,
-                timestamp=now,
-                credential=decision.credential,
-                authorised=False,
-                reason=reason,
-                command_result=None,
-                confirmed_at=None,
-            )
-            logger.info(
-                "access denied fingerprint=%s reason=%s",
-                fingerprint,
-                reason.value,
-            )
-            return AccessOutcome(False, reason, audit.id if audit else None, None, False)
 
-        gate_status = self._read_gate_state()
-        if stop_event is not None and stop_event.is_set():
-            return AccessOutcome(False, None, None, None, False)
-        if gate_status.state is not GateState.CLOSED:
-            reason = {
-                GateState.OPEN: DenialReason.GATE_NOT_CLOSED,
-                GateState.MOVING: DenialReason.GATE_NOT_CLOSED,
-                GateState.UNKNOWN: DenialReason.GATE_STATE_UNKNOWN,
-                GateState.UNAVAILABLE: DenialReason.GATE_STATE_UNAVAILABLE,
-            }[gate_status.state]
-            audit = self._record_denial(
-                candidate.token_hash,
-                reason,
-                credential=decision.credential,
-                at=now,
+        credential = decision.credential
+        if credential is None:  # pragma: no cover - engine invariant
+            return self._deny(
+                candidate,
+                DenialReason.ACTION_SET_UNAVAILABLE,
+                credential=None,
+                failure_plan=configuration.failure_plan(DenialReason.ACTION_SET_UNAVAILABLE),
+                now=now,
+                stop=stopped,
             )
-            self._runtime.record_denied(now)
-            self._publish_decision_event(
-                audit=audit,
-                timestamp=now,
-                credential=decision.credential,
-                authorised=False,
-                reason=reason,
-                command_result=None,
-                confirmed_at=None,
-            )
+        plan = configuration.plan_for(credential.action_set)
+        if plan is None:
+            reason = DenialReason.ACTION_SET_UNAVAILABLE
             logger.warning(
-                "access denied fingerprint=%s reason=%s gate_state=%s",
+                "authorised credential has no available action set fingerprint=%s action_set=%s",
                 fingerprint,
-                reason.value,
-                gate_status.state.value,
+                credential.action_set,
             )
-            return AccessOutcome(False, reason, audit.id if audit else None, None, False)
+            return self._deny(
+                candidate,
+                reason,
+                credential=credential,
+                failure_plan=configuration.failure_plan(reason),
+                now=now,
+                stop=stopped,
+            )
 
-        redemption = self._engine.redeem(
-            candidate.token_hash,
-            self._access_point,
-            cancelled=stop_event.is_set if stop_event is not None else None,
-        )
-        if not redemption.decision.authorised:
-            if redemption.decision.reason is None:
-                return AccessOutcome(False, None, None, None, False)
-            reason = redemption.decision.reason
-            audit_id = redemption.audit_event_id
-            if audit_id is None:
-                audit = self._record_denial(
-                    candidate.token_hash,
-                    reason,
-                    credential=redemption.decision.credential,
-                    at=now,
+        claim_id = self._claim(candidate.token_hash, now, plan)
+        if claim_id is None:
+            return self._suppressed(candidate)
+        try:
+            redemption = self._engine.redeem(
+                candidate.token_hash,
+                self._access_point,
+                at=now,
+                cancelled=(stop_event.is_set if stop_event is not None else None),
+            )
+            if not redemption.decision.authorised:
+                if redemption.decision.reason is None:
+                    return AccessOutcome(False, None, None, plan.name)
+                reason = redemption.decision.reason
+                failure_plan = configuration.failure_plan(reason)
+                if failure_plan is not None:
+                    self._cooldowns.extend(
+                        candidate.token_hash,
+                        claim_id,
+                        now=now,
+                        cooldown_seconds=failure_plan.cooldown_seconds,
+                    )
+                audit = None
+                audit_id = redemption.audit_event_id
+                if audit_id is None:
+                    audit = self._record_denial(
+                        candidate.token_hash,
+                        reason,
+                        credential=redemption.decision.credential,
+                        at=now,
+                    )
+                    audit_id = audit.id if audit is not None else None
+                self._runtime.record_denied(now)
+                if reason is DenialReason.ENGINE_UNAVAILABLE:
+                    self._runtime.set_service_healthy(False)
+                else:
+                    self._runtime.set_service_healthy(True)
+                report = self._run_dispatch(
+                    failure_plan,
+                    audit_event_id=audit_id,
+                    fingerprint=fingerprint,
+                    now=now,
+                    stopped=stopped,
                 )
-                audit_id = audit.id if audit else None
-            self._runtime.record_denied(now)
-            if reason is DenialReason.ENGINE_UNAVAILABLE:
-                self._runtime.set_service_healthy(False)
-            elif audit_id is not None:
-                self._runtime.set_service_healthy(True)
+                self._publish_decision_event(
+                    audit=audit,
+                    audit_event_id=audit_id,
+                    timestamp=now,
+                    credential=redemption.decision.credential,
+                    authorised=False,
+                    reason=reason,
+                    report=report,
+                )
+                return AccessOutcome(
+                    False,
+                    reason,
+                    audit_id,
+                    failure_plan.name if failure_plan is not None else None,
+                    report.result.value if report is not None else None,
+                    dispatch=report,
+                )
+
+            redeemed = redemption.decision.credential
+            audit_id = redemption.audit_event_id
+            self._runtime.set_service_healthy(True)
+            self._runtime.record_authorised(now)
+            report = self._run_dispatch(
+                plan,
+                audit_event_id=audit_id,
+                fingerprint=fingerprint,
+                now=now,
+                stopped=stopped,
+            )
             self._publish_decision_event(
-                audit=None,
                 audit_event_id=audit_id,
                 timestamp=now,
-                credential=redemption.decision.credential,
+                credential=redeemed,
+                authorised=True,
+                reason=None,
+                report=report,
+            )
+            if report is not None and report.result is not ActionResult.ACCEPTED:
+                logger.error(
+                    "action dispatch did not complete fingerprint=%s set=%s result=%s",
+                    fingerprint,
+                    plan.name,
+                    report.result.value,
+                )
+            return AccessOutcome(
+                True,
+                None,
+                audit_id,
+                plan.name,
+                report.result.value if report is not None else None,
+                dispatch=report,
+            )
+        finally:
+            self._cooldowns.finish(candidate.token_hash, claim_id)
+
+    def _handle_dry_run(self, candidate: CredentialCandidate, now: datetime) -> AccessOutcome:
+        fingerprint = candidate.fingerprint
+        try:
+            decision = self._engine.evaluate(candidate.token_hash, self._access_point, at=now)
+        except Exception as exc:
+            logger.warning(
+                "dry-run credential evaluation failed fingerprint=%s error=%s",
+                fingerprint,
+                type(exc).__name__,
+            )
+            return AccessOutcome(False, DenialReason.ENGINE_UNAVAILABLE, None)
+        if decision.authorised:
+            logger.info(
+                "dry-run credential fingerprint=%s decision=authorised (no action dispatched)",
+                fingerprint,
+            )
+        else:
+            logger.info(
+                "dry-run credential fingerprint=%s decision=denied reason=%s "
+                "(no action dispatched)",
+                fingerprint,
+                decision.reason.value if decision.reason else "unknown",
+            )
+        return AccessOutcome(decision.authorised, decision.reason, None)
+
+    def _deny(
+        self,
+        candidate: CredentialCandidate,
+        reason: DenialReason,
+        *,
+        credential: Credential | None,
+        failure_plan: ActionPlan | None,
+        now: datetime,
+        stop: bool,
+    ) -> AccessOutcome:
+        claim_id: str | None = None
+        if failure_plan is not None:
+            claim_id = self._claim(candidate.token_hash, now, failure_plan)
+            if claim_id is None:
+                return self._suppressed(candidate)
+        try:
+            audit = self._record_denial(candidate.token_hash, reason, credential=credential, at=now)
+            audit_id = audit.id if audit is not None else None
+            self._runtime.record_denied(now)
+            report: DispatchReport | None = None
+            if failure_plan is not None and audit_id is None:
+                logger.error(
+                    "failure action not dispatched because the denial could not be audited "
+                    "fingerprint=%s",
+                    candidate.fingerprint,
+                )
+            else:
+                report = self._run_dispatch(
+                    failure_plan,
+                    audit_event_id=audit_id,
+                    fingerprint=candidate.fingerprint,
+                    now=now,
+                    stopped=stop,
+                )
+            self._publish_decision_event(
+                audit=audit,
+                audit_event_id=audit_id,
+                timestamp=now,
+                credential=credential,
                 authorised=False,
                 reason=reason,
-                command_result=None,
-                confirmed_at=None,
+                report=report,
             )
-            logger.warning(
-                "access denied at redemption fingerprint=%s reason=%s",
-                fingerprint,
+            logger.info(
+                "access denied fingerprint=%s reason=%s action_result=%s",
+                candidate.fingerprint,
                 reason.value,
+                report.result.value if report is not None else None,
             )
-            return AccessOutcome(False, reason, audit_id, None, False)
-
-        credential = redemption.decision.credential
-        audit_id = redemption.audit_event_id
-        self._runtime.set_service_healthy(True)
-        self._runtime.record_authorised(now)
-        if stop_event is not None and stop_event.is_set():
-            outcome = GateCommandOutcome(
-                GateCommandResult.CANCELLED, "scanner disabled before command submission"
-            )
-        else:
-            outcome = self._issue_open_command()
-        command_result = outcome.result.value
-        if outcome.result not in {GateCommandResult.SUBMITTED, GateCommandResult.CANCELLED}:
-            logger.error(
-                "gate command did not submit fingerprint=%s result=%s detail=%s",
-                fingerprint,
-                command_result,
-                outcome.detail,
-            )
-        if audit_id is not None:
-            self._update_gate_outcome(audit_id, command_result=outcome.result)
-        confirmed_at: datetime | None = None
-        if outcome.result is GateCommandResult.SUBMITTED:
-            immediate_status = self._read_gate_state()
-            if immediate_status.state is GateState.OPEN:
-                confirmed_at = ensure_utc(self._clock())
-                self._record_gate_confirmation(audit_id, credential, now, confirmed_at)
-            elif audit_id is not None and not self._stop.is_set():
-                self._start_confirmation_poll(
-                    audit_id=audit_id,
-                    credential=credential,
-                    decision_time=now,
-                )
-        self._publish_decision_event(
-            audit=None,
-            audit_event_id=audit_id,
-            timestamp=now,
-            credential=credential,
-            authorised=True,
-            reason=None,
-            command_result=command_result,
-            confirmed_at=confirmed_at,
-        )
-        logger.info(
-            "access authorised fingerprint=%s gate_command_result=%s confirmed=%s",
-            fingerprint,
-            command_result,
-            confirmed_at is not None,
-        )
-        return AccessOutcome(
-            authorised=True,
-            reason=None,
-            audit_event_id=audit_id,
-            gate_command_result=command_result,
-            gate_confirmed=confirmed_at is not None,
-        )
-
-    def _read_gate_state(self) -> GateStatus:
-        try:
-            status = self._gate.get_state()
-        except Exception as exc:
-            logger.error("gate state check failed: %s", type(exc).__name__)
-            self._runtime.set_ha_connected(False)
-            return GateStatus(
-                GateState.UNAVAILABLE,
-                ensure_utc(self._clock()),
-                f"gate state check failed ({type(exc).__name__})",
-            )
-        self._runtime.set_ha_connected(status.state is not GateState.UNAVAILABLE)
-        return status
-
-    def _issue_open_command(self) -> GateCommandOutcome:
-        try:
-            return self._gate.open_gate()
-        except Exception as exc:
-            # The request may have reached the gate adapter before failing, so
-            # treat it as ambiguous and never retry automatically.
-            logger.error("gate open command raised: %s", type(exc).__name__)
-            return GateCommandOutcome(
-                GateCommandResult.AMBIGUOUS,
-                f"gate open command error ({type(exc).__name__}); not retried",
-            )
-
-    def _start_confirmation_poll(
-        self,
-        *,
-        audit_id: int,
-        credential: Credential | None,
-        decision_time: datetime,
-    ) -> None:
-        if not self._start_confirmation_threads:
-            return
-        thread = threading.Thread(
-            target=self._confirmation_loop,
-            kwargs={
-                "audit_id": audit_id,
-                "credential": credential,
-                "decision_time": decision_time,
-            },
-            name="gate-confirmation",
-            daemon=True,
-        )
-        with self._threads_lock:
-            self._confirmation_threads.add(thread)
-        thread.start()
-
-    def _confirmation_loop(
-        self,
-        *,
-        audit_id: int,
-        credential: Credential | None,
-        decision_time: datetime,
-    ) -> None:
-        poll_seconds = self._settings.gate_confirmation_poll_seconds
-        deadline = time.monotonic() + self._settings.gate_confirmation_timeout_seconds
-        try:
-            while not self._stop.is_set() and time.monotonic() < deadline:
-                if self._stop.wait(poll_seconds):
-                    return
-                status = self._read_gate_state()
-                if status.state is GateState.OPEN:
-                    confirmed_at = ensure_utc(self._clock())
-                    self._record_gate_confirmation(
-                        audit_id, credential, decision_time, confirmed_at
-                    )
-                    return
-        finally:
-            current = threading.current_thread()
-            with self._threads_lock:
-                self._confirmation_threads.discard(current)
-
-    def _record_gate_confirmation(
-        self,
-        audit_id: int | None,
-        credential: Credential | None,
-        decision_time: datetime,
-        confirmed_at: datetime,
-    ) -> None:
-        if audit_id is not None:
-            self._update_gate_outcome(audit_id, confirmed_at=confirmed_at)
-        self._runtime.record_gate_confirmed(confirmed_at)
-        event = AccessEvent(
-            audit_event_id=audit_id,
-            timestamp=decision_time,
-            credential_id=credential.id if credential is not None else None,
-            credential_name=credential.name if credential is not None else None,
-            access_point=self._access_point,
-            authorised=True,
-            denial_reason=None,
-            gate_command_result=GateCommandResult.SUBMITTED.value,
-            gate_confirmed_at=confirmed_at,
-            gate_confirmation=True,
-        )
-        try:
-            self._publisher.publish_gate_confirmation(event)
-            self._publisher.publish_snapshot(self._runtime.snapshot())
-        except Exception as exc:
-            logger.error("gate confirmation publish failed: %s", type(exc).__name__)
-
-    def _update_gate_outcome(
-        self,
-        audit_id: int,
-        *,
-        command_result: GateCommandResult | None = None,
-        confirmed_at: datetime | None = None,
-    ) -> None:
-        try:
-            self._engine.update_gate_outcome(
+            return AccessOutcome(
+                False,
+                reason,
                 audit_id,
-                command_result=command_result,
-                confirmed_at=confirmed_at,
+                failure_plan.name if failure_plan is not None else None,
+                report.result.value if report is not None else None,
+                dispatch=report,
             )
-        except CredentialStoreError:
-            self._runtime.set_service_healthy(False)
-            logger.exception("could not update gate outcome in audit log")
-        else:
-            self._runtime.set_service_healthy(True)
+        finally:
+            if claim_id is not None:
+                self._cooldowns.finish(candidate.token_hash, claim_id)
+
+    def _claim(self, token_hash: str, now: datetime, plan: ActionPlan) -> str | None:
+        # httpx applies its timeout per operation. Keep the claim alive for a
+        # conservative worst case so a slow multi-action dispatch cannot be
+        # claimed concurrently when the configured cooldown is short.
+        expected_lease = len(plan.actions) * self._settings.ha_timeout_seconds * 4 + 2
+        return self._cooldowns.claim(
+            token_hash,
+            now=now,
+            cooldown_seconds=plan.cooldown_seconds,
+            in_flight_seconds=max(self._in_flight_seconds, expected_lease),
+        )
+
+    def _suppressed(self, candidate: CredentialCandidate) -> AccessOutcome:
+        logger.info(
+            "scan suppressed by cooldown or in-flight claim fingerprint=%s",
+            candidate.fingerprint,
+        )
+        return AccessOutcome(False, None, None, suppressed=True)
+
+    def _run_dispatch(
+        self,
+        plan: ActionPlan | None,
+        *,
+        audit_event_id: int | None,
+        fingerprint: str,
+        now: datetime,
+        stopped: bool,
+    ) -> DispatchReport | None:
+        if plan is None or stopped:
+            if plan is not None and stopped:
+                self._runtime.record_action(now, ActionResult.SKIPPED.value)
+            return None
+        report = self._dispatcher.dispatch(
+            plan,
+            audit_event_id=audit_event_id,
+            credential_fingerprint=fingerprint,
+            at=now,
+        )
+        self._runtime.record_action(ensure_utc(self._clock()), report.result.value)
+        if report.ha_reachable is not None:
+            self._runtime.set_ha_connected(report.ha_reachable)
+        return report
 
     def _record_denial(
         self,
@@ -449,12 +397,25 @@ class AccessController:
         self._runtime.set_service_healthy(True)
         return event
 
-    def _publish_event(self, event: AccessEvent) -> None:
-        try:
-            self._publisher.publish_access_event(event)
-            self._publisher.publish_snapshot(self._runtime.snapshot())
-        except Exception as exc:
-            logger.error("access event publish failed: %s", type(exc).__name__)
+    def _publish_simple_event(
+        self,
+        timestamp: datetime,
+        credential: Credential | None,
+        credential_name: str | None,
+        authorised: bool,
+        reason: DenialReason | None,
+        report: DispatchReport | None,
+    ) -> None:
+        self._publish_decision_event(
+            audit=None,
+            audit_event_id=None,
+            timestamp=timestamp,
+            credential=credential,
+            credential_name=credential_name,
+            authorised=authorised,
+            reason=reason,
+            report=report,
+        )
 
     def _publish_decision_event(
         self,
@@ -465,23 +426,36 @@ class AccessController:
         credential: Credential | None,
         authorised: bool,
         reason: DenialReason | None,
-        command_result: str | None,
-        confirmed_at: datetime | None,
+        report: DispatchReport | None,
+        credential_name: str | None = None,
     ) -> None:
+        resolved_audit_id = (
+            audit_event_id
+            if audit_event_id is not None
+            else (audit.id if audit is not None else None)
+        )
+        name = credential.name if credential is not None else credential_name
         event = AccessEvent(
-            audit_event_id=(
-                audit_event_id
-                if audit_event_id is not None
-                else (audit.id if audit is not None else None)
-            ),
+            audit_event_id=resolved_audit_id,
             timestamp=timestamp,
             credential_id=credential.id if credential is not None else None,
-            credential_name=credential.name if credential is not None else None,
+            credential_name=name,
             access_point=self._access_point,
             authorised=authorised,
             denial_reason=reason.value if reason is not None else None,
-            gate_command_result=command_result,
-            gate_confirmed_at=confirmed_at,
-            gate_confirmation=confirmed_at is not None,
+            action_set=report.action_set if report is not None else None,
+            action_result=report.result.value if report is not None else None,
+            action_results=(
+                tuple(
+                    ActionEvent(attempt.action.id, attempt.result.value, attempt.detail)
+                    for attempt in report.attempts
+                )
+                if report is not None
+                else ()
+            ),
         )
-        self._publish_event(event)
+        try:
+            self._publisher.publish_access_event(event)
+            self._publisher.publish_snapshot(self._runtime.snapshot())
+        except Exception as exc:
+            logger.error("access event publish failed: %s", type(exc).__name__)

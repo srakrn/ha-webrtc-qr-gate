@@ -42,8 +42,8 @@
           <th>Access point</th>
           <th>Result</th>
           <th>Reason</th>
-          <th>Gate</th>
-          <th>Gate confirmed</th>
+          <th>Action set</th>
+          <th>Action result</th>
         </tr>
       </thead>
       <tbody>
@@ -67,8 +67,6 @@
           <td data-label="Access point">{{ event.access_point }}</td>
           <td data-label="Result">{% if event.authorised %}<span class="result good">Authorised</span>{% else %}<span class="result bad">Denied</span>{% endif %}</td>
           <td data-label="Reason">{{ event.denial_reason | denial_reason_label if event.denial_reason else "—" }}</td>
-          <td data-label="Gate">{{ event.gate_command_result | gate_result_label }}</td>
-          <td data-label="Confirmed" class="nowrap num">{{ event.gate_confirmed_at | localtime(timezone_name) }}</td>
         </tr>
         {% endfor %}
       </tbody>

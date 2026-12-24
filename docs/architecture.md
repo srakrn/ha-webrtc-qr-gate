@@ -24,41 +24,42 @@ FastAPI admin service (src/schimudtaccess/main.py)
   │         ├─ DuplicateSuppressor (per token-hash)
   │         └─ AccessController (src/schimudtaccess/access.py)
   │              ├─ CredentialEngine -> SQLite + audit log
-  │              ├─ GateController -> mock or Home Assistant REST
+  │              ├─ ActionRegistry -> trusted TOML action sets
+  │              ├─ CooldownStore -> SQLite claims per credential hash
+  │              ├─ ActionDispatcher -> Home Assistant automation.trigger
   │              └─ Publisher -> MQTT discovery/events/state
   ├─ RuntimeState (thread-safe live status for UI/MQTT)
-  ├─ MqttPublisher + StatusReporter (optional when mqtt_host is set)
-  └─ Gate controller health/state -> HA REST or mock
+  └─ MqttPublisher + StatusReporter (optional when mqtt_host is set)
 
 CLI dry-run/benchmark (python -m schimudtaccess.scanner)
   └─ ScannerWorker with a process-wide lock file (dry-run only)
 ```
 
-The administration API stays responsive if the stream, scanner, gate adapter,
+The administration API stays responsive if the stream, scanner, Home Assistant,
 MQTT broker or database fails. The embedded worker catches stream/session
 errors, the CLI is a separate process, `/healthz` only returns liveness status,
-and credential evaluation/redemption and gate safety checks fail closed. The
-scanner remains dry-run unless `dry_run=false`; a non-dry-run run uses the mock
-controller unless `gate_controller=home_assistant` is explicitly configured.
-Physical actuation has not been enabled or approved.
+and credential evaluation/redemption fail closed. The scanner remains dry-run
+unless `dry_run=false`. Action definitions come from a trusted TOML file; invalid
+changes leave the last valid configuration active, and a missing action set
+fails closed without consuming a credential use. Physical actuation has not
+been approved.
 
 ## Configuration
 
 All settings come from `SCHIMUDTACCESS_*` environment variables through
 `schimudtaccess.config.Settings` (`pydantic-settings`). Defaults are safe:
-`dry_run=true`, `gate_controller=mock`, `scanner_enabled=false`, 3 FPS,
+`dry_run=true`, no action configuration, `scanner_enabled=false`, 3 FPS,
 640x480 aspect-preserved output, no scan region, software decoding, 45 s
 startup timeout, 10 s stall timeout, 1-5 s reconnect backoff and 5 s duplicate
 suppression window. The RTSP URL and tokens/secrets use `SecretStr`. RTSP must
 point at go2rtc (never a direct camera connection).
 
 Phase 2 settings: `timezone=Asia/Bangkok` (verified stack timezone), logical
-`access_point=carport_gate`, `audit_retention_days=90`. Phase 3 settings:
-`ha_url`, `ha_token`, `ha_gate_state_entity_id`, `ha_gate_entity_id`,
-`ha_verify_tls=true`, `ha_timeout_seconds=5`,
-`gate_confirmation_timeout_seconds=5`, `gate_confirmation_poll_seconds=0.25`,
-MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
-`schimudtaccess`, client ID and publish interval. Phase 4 settings:
+`access_point=carport_gate`, `audit_retention_days=90`. Action settings:
+`actions_config_path`, `dispatch_in_flight_seconds=30`, `ha_url`, `ha_token`,
+`ha_verify_tls=true`, `ha_timeout_seconds=5`, plus MQTT host/port/credentials/TLS,
+discovery prefix `homeassistant`, topic prefix `schimudtaccess`, client ID and
+publish interval. See `docs/actions.md`. Phase 4 settings:
 `oidc_issuer`, `oidc_client_id`, `oidc_client_secret`, `oidc_redirect_uri`,
 `oidc_admin_group`, `oidc_scopes`, `oidc_timeout_seconds`,
 `session_secret` (>=32 chars), `session_cookie_name`,
@@ -163,39 +164,37 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
   fail-closed `engine_unavailable` denial.
 - **Audit log.** Every redemption and `record_denial()` call writes a row with
   UTC timestamp, credential ID (null for unknown tokens), 12-character
-  fingerprint, access point, authorisation result, denial reason and nullable
-  gate command/confirmation fields. `update_gate_outcome()` records
-  `submitted`/`failed`/`ambiguous`/`cancelled` and separate confirmation timestamps.
-  `audit_summary()` supplies counters; `list_audit_events()` filters by
+  fingerprint, access point, authorisation result and denial reason.
+  `action_dispatches` / `action_attempts` record each configured action and its
+  result; `audit_summary()` supplies counters; `list_audit_events()` filters by
   credential and bounded limit; `prune_audit_events()` enforces
   `audit_retention_days` on startup. Raw tokens and payloads are never stored
   or logged.
 
-## Gate control and access flow (Phase 3)
+## Configurable actions and access flow (ADR 0013)
 
-- `HomeAssistantGateController` uses the HA REST API with a least-privilege
-  token against the configured entities. It calls only
-  `cover.open_cover`; close/toggle operations do not exist in the adapter. It
-  maps state as `closed`, `open`, moving (`opening|closing`), unknown or
-  unavailable; HTTP/network errors make state unavailable. Command results:
-  2xx -> `submitted`; 4xx -> `failed`; 5xx/timeout/transport exception ->
-  `ambiguous`; nothing is retried. `MockGateController` never touches hardware;
-  it is the default controller. `UnavailableGateController` fails closed on
-  incomplete HA configuration.
-- `AccessController` dry-run evaluates only and logs the fingerprint/decision.
-  Active flow: evaluate -> audit denials -> require gate exactly closed (deny
-  gate reasons without consuming usage) -> atomic redeem -> one explicit open
-  command -> record command result -> immediate/async confirmation poll
-  updating `gate_confirmed_at` only when the state reports `open` -> publish
-  access event. Disabling the scanner cancels work before redemption or command
-  submission; if usage has already been reserved, the audit logs `cancelled`
-  and retains the reservation. A command already submitted cannot be recalled.
-  Gate state failures and adapter exceptions fail closed; ambiguity after redemption
-  consumes usage conservatively and is visible in the audit log.
-- Commands and events are never queued during outages; there is no automatic
-  retry or close. Existing HA template guards and cooldown remain intact.
+- `ActionRegistry` loads and validates the trusted TOML action file as one unit.
+  It reloads changed files atomically, keeps the last valid configuration after
+  an invalid edit, and resolves immutable action plans. Only `ha_automation`
+  actions are currently supported.
+- `AccessController` evaluates credentials and resolves the credential's action
+  set before reserving anything. An authorised scan claims a persistent SQLite
+  cooldown/in-flight row keyed by credential hash, atomically redeems usage,
+  dispatches the pinned action plan and records each result. Known denials can
+  dispatch a configured failure action set under the same cooldown mechanism.
+  Missing action sets fail closed without consuming usage. Dry-run and
+  suppressed scans dispatch nothing; suppressed scans also consume no use and
+  add no denial audit row.
+- `ActionDispatcher` records the dispatch intent before invoking anything, then
+  calls each automation once in order. Rejection or an ambiguous result stops
+  the remaining actions, which are recorded as skipped. There is no retry,
+  rollback, automatic close or command queue. A crash leaves unfinished attempts
+  visibly `pending`.
+- `HttpAutomationClient` calls only Home Assistant's `automation.trigger`. HTTP
+  2xx is accepted, 4xx rejected, and 5xx/transport failures are ambiguous. The
+  eventual automation result is outside this service's control.
 - `RuntimeState` tracks scanner/stream/HA/service health, FPS, last scan,
-  authorised/denied counters/timestamps and confirmed gate time for the
+  authorised/denied counters/timestamps and the last action result for the
   dashboard and MQTT.
 
 ## MQTT and Home Assistant entities (Phase 3)
@@ -203,16 +202,16 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
 - `MqttPublisher` is disabled when `mqtt_host` is empty. It uses `paho-mqtt`
   with LWT availability (`<prefix>/availability`), retained Home Assistant
   discovery configs and retained state topics under `<prefix>/...`; a periodic
-  `StatusReporter` publishes snapshots and refreshes HA connectivity.
+  `StatusReporter` publishes snapshots.
 - Discovery exposes scanner availability, camera stream availability, scanner
   FPS, last successful scan, last authorised/denied access, total
-  successful/denied accesses, service health, HA connectivity, last confirmed
-  gate opening and a scanner enable/disable switch. The switch command topic
-  `<prefix>/scanner/enabled/set` (ON/OFF) toggles the supervisor.
+  successful/denied accesses, service health, HA connectivity, last action
+  timestamp/result and a scanner enable/disable switch. The switch command
+  topic `<prefix>/scanner/enabled/set` (ON/OFF) toggles the supervisor.
 - Structured JSON events are published on `<prefix>/event/access` with audit
   event ID, timestamp, credential ID/name, access point, authorisation result,
-  denial reason, gate command result and confirmation time; confirmation updates
-  go to `<prefix>/event/gate`. Raw tokens/payloads are never published.
+  denial reason, action set, overall action result and per-action attempts. Raw
+  tokens/payloads are never published.
 
 ## Administration UI and authentication (Phase 4)
 

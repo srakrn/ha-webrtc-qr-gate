@@ -166,10 +166,15 @@ SchimudtACCESS is a physical security system, not a convenience automation.
   service startup. Audit retention is configurable via
   `SCHIMUDTACCESS_AUDIT_RETENTION_DAYS`.
 - Keep `.env`, the SQLite database and backups out of version control.
-- Gate actuation is disabled by default (`SCHIMUDTACCESS_DRY_RUN=true` plus
-  `SCHIMUDTACCESS_GATE_CONTROLLER=mock`). Home Assistant actuation requires
-  explicit configuration and approval; the adapter only issues explicit open
-  commands, never closes, retries or queues commands.
+- Action dispatch is disabled by default (`SCHIMUDTACCESS_DRY_RUN=true`).
+  Configure actions in a trusted TOML file (`docs/actions.md`). The service
+  invokes each action once, never retries, and records every attempt. It can
+  only report that Home Assistant accepted an automation trigger; what the
+  automation does, including any physical gate movement, remains trusted Home
+  Assistant configuration.
+- Each credential has a persistent cooldown. A repeated scan within the action
+  set's cooldown, or while a dispatch is still in flight, does not consume a use
+  or invoke another action, including after a service restart.
 - The admin UI defaults to OIDC with admin-group membership. Local mode uses
   a password hash and optional TOTP. Both modes use CSRF protection and signed
   `HttpOnly` cookies, and fail closed when unconfigured.
