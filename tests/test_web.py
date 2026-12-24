@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import re
 import struct
 from datetime import UTC, datetime
@@ -68,6 +67,19 @@ def session_cookie(settings: Settings) -> tuple[SessionUser, str]:
 
 def install_session(client: TestClient, settings: Settings, token: str) -> None:
     client.cookies.set(settings.session_cookie_name, token)
+
+
+def download_asset(
+    client: TestClient,
+    credential_id: str,
+    payload: str,
+    asset: str,
+    csrf_token: str,
+) -> Response:
+    return client.post(
+        f"/admin/credentials/{credential_id}/download",
+        data={"csrf_token": csrf_token, "payload": payload, "asset": asset},
+    )
 
 
 def submit_local_login(
@@ -388,9 +400,13 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
         assert created.status_code == 200
         assert "Credential created" in created.text
         assert "data:image/png;base64," in created.text
-        assert "data:image/svg+xml;base64," in created.text
-        assert "Download QR SVG" in created.text
-        assert "data:text/html;charset=utf-8;base64," in created.text
+        for label in (
+            "Download QR PNG",
+            "Download QR SVG",
+            "Download pass PNG",
+            "Download pass HTML",
+        ):
+            assert label in created.text
         payload_match = re.search(r"sa:v2:[A-Za-z0-9_-]{22,128}", created.text)
         assert payload_match is not None
         payload = payload_match.group(0)
@@ -407,12 +423,41 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
         assert credential.notes == "Test note"
         assert credential.token_hash == token_hash(raw_token)
 
-        png_uri = re.search(r"data:image/png;base64,([A-Za-z0-9+/=]+)", created.text)
-        assert png_uri is not None
-        assert base64.b64decode(png_uri.group(1)).startswith(b"\x89PNG\r\n\x1a\n")
-        pass_uri = re.search(r"data:text/html;charset=utf-8;base64,([A-Za-z0-9+/=]+)", created.text)
-        assert pass_uri is not None
-        pass_html = base64.b64decode(pass_uri.group(1)).decode("utf-8")
+        qr_png = download_asset(client, credential.id, payload, "qr-png", csrf)
+        assert qr_png.status_code == 200
+        assert qr_png.headers["content-type"].startswith("image/png")
+        assert qr_png.headers["content-disposition"] == (
+            f'attachment; filename="schimudtaccess-{credential.id}.png"'
+        )
+        assert qr_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+        qr_svg = download_asset(client, credential.id, payload, "qr-svg", csrf)
+        assert qr_svg.status_code == 200
+        assert qr_svg.headers["content-type"].startswith("image/svg+xml")
+        assert qr_svg.headers["content-disposition"] == (
+            f'attachment; filename="schimudtaccess-{credential.id}.svg"'
+        )
+        qr_svg_text = qr_svg.content.decode("utf-8")
+        assert qr_svg_text.startswith("<svg ")
+        assert "viewBox=" in qr_svg_text
+        assert payload not in qr_svg_text
+
+        pass_png = download_asset(client, credential.id, payload, "pass-png", csrf)
+        assert pass_png.status_code == 200
+        assert pass_png.headers["content-type"].startswith("image/png")
+        assert pass_png.headers["content-disposition"] == (
+            f'attachment; filename="schimudtaccess-pass-{credential.id}.png"'
+        )
+        assert pass_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert struct.unpack(">II", pass_png.content[16:24]) == (1080, 1920)
+
+        pass_html_response = download_asset(client, credential.id, payload, "pass-html", csrf)
+        assert pass_html_response.status_code == 200
+        assert pass_html_response.headers["content-type"].startswith("text/html")
+        assert pass_html_response.headers["content-disposition"] == (
+            f'attachment; filename="schimudtaccess-pass-{credential.id}.html"'
+        )
+        pass_html = pass_html_response.content.decode("utf-8")
         assert "Visitor One" in pass_html
         assert "How to use" in pass_html
         assert "SchimudtACCESS" in pass_html
@@ -422,17 +467,17 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
         assert "/admin" not in pass_html
         assert "Sign out" not in pass_html
         assert "csrf_token" not in pass_html
-        assert "Download pass PNG" in created.text
-        assert "Download pass HTML" in created.text
-        pass_png = re.search(
-            r'href="data:image/png;base64,([A-Za-z0-9+/=]+)" '
-            r'download="schimudtaccess-pass-[^"]+\.png"',
-            created.text,
+
+        no_csrf_download = client.post(
+            f"/admin/credentials/{credential.id}/download",
+            data={"payload": payload, "asset": "pass-png"},
         )
-        assert pass_png is not None
-        pass_png_bytes = base64.b64decode(pass_png.group(1))
-        assert pass_png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-        assert struct.unpack(">II", pass_png_bytes[16:24]) == (1080, 1920)
+        assert no_csrf_download.status_code == 403
+        stale_download = download_asset(
+            client, credential.id, "sa:v2:" + "a" * 24, "pass-png", csrf
+        )
+        assert stale_download.status_code == 400
+        assert "no longer current" in stale_download.text
 
         listing = client.get("/admin/credentials")
         assert listing.status_code == 200
@@ -618,12 +663,23 @@ def test_web_regenerates_credential_qr_and_revokes_old_code(tmp_path: Path) -> N
         assert "QR code regenerated" in regenerated.text
         assert "previous qr code" in regenerated.text.lower()
         assert "data:image/png;base64," in regenerated.text
-        assert "data:text/html;charset=utf-8;base64," in regenerated.text
+        assert "Download pass PNG" in regenerated.text
         payload_match = re.search(r"sa:v2:[A-Za-z0-9_-]{22,128}", regenerated.text)
         assert payload_match is not None
         new_payload = payload_match.group(0)
         assert new_payload != issued.payload
         new_token = new_payload.split("sa:v2:", 1)[1]
+
+        new_download = download_asset(
+            client, credential_id, new_payload, "pass-png", user.csrf_token
+        )
+        assert new_download.status_code == 200
+        assert new_download.content.startswith(b"\x89PNG\r\n\x1a\n")
+        old_download = download_asset(
+            client, credential_id, issued.payload, "pass-png", user.csrf_token
+        )
+        assert old_download.status_code == 400
+        assert "no longer current" in old_download.text
 
         loaded = engine.get_credential(credential_id)
         assert loaded is not None

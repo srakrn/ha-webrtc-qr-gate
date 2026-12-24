@@ -228,6 +228,9 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   that immediately invalidates old QR codes), one-time created credential page
   with QR PNG and visitor pass downloads, and filterable audit log
   (`/admin/audit`). All mutating forms require the per-session CSRF token.
+  One-time QR/pass downloads are CSRF-protected POST form submissions that
+  return `Content-Disposition: attachment` responses (not mobile-unfriendly
+  `data:` download links).
 - OIDC login uses Authorization Code + PKCE S256, signed state/nonce cookie,
   token exchange via `httpx` with `client_secret_basic`, ID-token validation
   against JWKS with asymmetric algorithms only (issuer/audience/expiry/nonce/

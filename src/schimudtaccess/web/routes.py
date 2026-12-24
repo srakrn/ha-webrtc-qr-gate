@@ -42,6 +42,7 @@ from schimudtaccess.auth import (
 )
 from schimudtaccess.config import LensCorrection, Settings
 from schimudtaccess.credentials import (
+    Credential,
     CredentialNotFoundError,
     CredentialStoreError,
     CredentialType,
@@ -55,15 +56,14 @@ from schimudtaccess.passes import (
     VISITOR_PASS_INSTRUCTIONS,
     VISITOR_PASS_WARNING,
     VisitorPassData,
-    html_data_uri,
-    png_data_uri,
     qr_data_uri,
-    qr_svg_data_uri,
+    qr_png_bytes,
     qr_svg_text,
     render_visitor_pass_png,
 )
 from schimudtaccess.runtime import RuntimeState, system_resources
 from schimudtaccess.scanner.calibration import load_lens_correction, save_lens_correction
+from schimudtaccess.scanner.detector import parse_credential_payload
 from schimudtaccess.supervisor import ScannerSupervisor
 from schimudtaccess.web.forms import (
     parse_local_datetime,
@@ -1091,6 +1091,20 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
     )
 
 
+def _pass_data_for(credential: Credential, payload: str, timezone_name: str) -> VisitorPassData:
+    return VisitorPassData(
+        name=credential.name,
+        valid_from=_localtime_filter(credential.valid_from, timezone_name),
+        valid_until=(
+            _localtime_filter(credential.valid_until, timezone_name)
+            if credential.valid_until is not None
+            else None
+        ),
+        max_uses=credential.max_uses,
+        payload=payload,
+    )
+
+
 def _render_credential_issued(
     request: Request,
     user: SessionUser,
@@ -1099,28 +1113,7 @@ def _render_credential_issued(
     action_set_name: str,
     regenerated: bool,
 ) -> HTMLResponse:
-    settings: Settings = request.app.state.settings
     credential = issued.credential
-    qr_uri = qr_data_uri(issued.payload)
-    qr_svg = qr_svg_text(issued.payload)
-    qr_svg_uri = qr_svg_data_uri(issued.payload)
-    pass_data = VisitorPassData(
-        name=credential.name,
-        valid_from=_localtime_filter(credential.valid_from, settings.timezone),
-        valid_until=(
-            _localtime_filter(credential.valid_until, settings.timezone)
-            if credential.valid_until is not None
-            else None
-        ),
-        max_uses=credential.max_uses,
-        payload=issued.payload,
-    )
-    pass_html = templates.get_template("pass.html").render(
-        pass_data=pass_data,
-        qr_svg=qr_svg,
-        instructions=VISITOR_PASS_INSTRUCTIONS,
-        warning=VISITOR_PASS_WARNING,
-    )
     return _render(
         request,
         "credential_created.html",
@@ -1130,12 +1123,67 @@ def _render_credential_issued(
             credential=credential,
             action_set_name=action_set_name,
             payload=issued.payload,
-            qr_data_uri=qr_uri,
-            qr_svg_data_uri=qr_svg_uri,
-            pass_data_uri=html_data_uri(pass_html),
-            pass_png_data_uri=png_data_uri(render_visitor_pass_png(pass_data)),
+            qr_data_uri=qr_data_uri(issued.payload),
             regenerated=regenerated,
         ),
+    )
+
+
+@router.post("/admin/credentials/{credential_id}/download")
+async def credential_download(
+    request: Request,
+    credential_id: str,
+    user: AdminUser,
+) -> Response:
+    form = await _form_and_csrf(request, user)
+    asset = _text(form, "asset").strip()
+    payload = _text(form, "payload").strip()
+    engine = _engine(request)
+    try:
+        credential = engine.get_credential(credential_id)
+    except CredentialStoreError:
+        raise HTTPException(
+            status_code=503, detail="Credential storage is currently unavailable."
+        ) from None
+    if credential is None:
+        raise HTTPException(status_code=404, detail="Credential not found.")
+    candidate = parse_credential_payload(payload)
+    if candidate is None or candidate.token_hash != credential.token_hash:
+        raise HTTPException(status_code=400, detail="This QR code is no longer current.")
+    settings: Settings = request.app.state.settings
+    if asset == "qr-png":
+        content = qr_png_bytes(payload)
+        media_type = "image/png"
+        filename = f"schimudtaccess-{credential.id}.png"
+    elif asset == "qr-svg":
+        content = qr_svg_text(payload).encode("utf-8")
+        media_type = "image/svg+xml"
+        filename = f"schimudtaccess-{credential.id}.svg"
+    elif asset == "pass-png":
+        content = render_visitor_pass_png(_pass_data_for(credential, payload, settings.timezone))
+        media_type = "image/png"
+        filename = f"schimudtaccess-pass-{credential.id}.png"
+    elif asset == "pass-html":
+        pass_data = _pass_data_for(credential, payload, settings.timezone)
+        pass_html = templates.get_template("pass.html").render(
+            pass_data=pass_data,
+            qr_svg=qr_svg_text(payload),
+            instructions=VISITOR_PASS_INSTRUCTIONS,
+            warning=VISITOR_PASS_WARNING,
+        )
+        content = pass_html.encode("utf-8")
+        media_type = "text/html; charset=utf-8"
+        filename = f"schimudtaccess-pass-{credential.id}.html"
+    else:
+        raise HTTPException(status_code=400, detail="Unknown download format.")
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

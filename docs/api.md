@@ -42,6 +42,7 @@ is served. Unauthenticated GETs redirect to login; unauthenticated POSTs return
 | GET | `/admin/credentials/{id}` | Credential details and usage history; edit expiry or regenerate QR after creation |
 | POST | `/admin/credentials/{id}/revoke` | Revoke credential (CSRF) |
 | POST | `/admin/credentials/{id}/regenerate` | Rotate token and show a new one-time QR/pass (CSRF) |
+| POST | `/admin/credentials/{id}/download` | Download QR PNG/SVG or visitor pass PNG/HTML as an attachment (CSRF) |
 | POST | `/admin/credentials/{id}/expiry` | Update credential expiry (CSRF) |
 | POST | `/admin/credentials/{id}/action-set` | Assign action set (CSRF) |
 | GET | `/admin/actions` | Manage action sets, failure actions, failure-action budget and Home Assistant connection tests |
