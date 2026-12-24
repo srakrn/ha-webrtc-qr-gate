@@ -20,9 +20,9 @@ def table_names(path: Path) -> set[str]:
 def test_migrate_creates_schema_and_is_idempotent(tmp_path: Path) -> None:
     database = Database(tmp_path / "state.db")
 
-    assert database.migrate() == (1, 2, 3, 4, 5, 6, 7, 8, 9)
+    assert database.migrate() == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
     assert database.migrate() == ()
-    assert database.schema_versions() == (1, 2, 3, 4, 5, 6, 7, 8, 9)
+    assert database.schema_versions() == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 
     reopened = Database(tmp_path / "state.db")
     assert reopened.migrate() == ()
@@ -93,8 +93,8 @@ def test_v1_database_upgrades_preserving_audit_rows(tmp_path: Path) -> None:
             ("a" * 12,),
         )
 
-    assert database.migrate() == (2, 3, 4, 5, 6, 7, 8, 9)
-    assert database.schema_versions() == (1, 2, 3, 4, 5, 6, 7, 8, 9)
+    assert database.migrate() == (2, 3, 4, 5, 6, 7, 8, 9, 10)
+    assert database.schema_versions() == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
     with database.transaction() as conn:
         existing = conn.execute("SELECT * FROM audit_events").fetchall()
         assert len(existing) == 1
@@ -160,7 +160,7 @@ def test_v5_database_upgrades_with_dispatch_history(tmp_path: Path) -> None:
             "'accepted', 'trigger accepted', '2026-01-01T00:00:01.000000+00:00')"
         )
 
-    assert database.migrate() == (6, 7, 8, 9)
+    assert database.migrate() == (6, 7, 8, 9, 10)
     with database.connection() as conn:
         audit = conn.execute("SELECT * FROM audit_events").fetchone()
         assert audit["id"] == audit_id

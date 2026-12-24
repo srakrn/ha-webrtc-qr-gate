@@ -57,7 +57,7 @@
             {% for automation in item.automations %}<span class="mono">{{ automation }}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}
           </td>
           <td data-label="Status">{% if item.enabled %}<span class="result good">Enabled</span>{% else %}<span class="result">Disabled</span>{% endif %}</td>
-          <td data-label="References">{{ references[item.id].credentials }} credential{{ "" if references[item.id].credentials == 1 else "s" }}{% if references[item.id].failure_rule %}, failure rule{% endif %}</td>
+          <td data-label="References">{{ references[item.id].credentials }} credential{{ "" if references[item.id].credentials == 1 else "s" }}{% if references[item.id].failure_rule %}, failure rule{% endif %}{% if references[item.id].default_action %}, default good QR action{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -69,6 +69,22 @@
     <p>Create an action set before issuing credentials. Credentials without an enabled set fail closed.</p>
   </div>
   {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Default action for good QR</h2>
+  <p class="help">Runs after a valid SchimudtAccess credential is authorised when that credential has no action set assigned. Credentials with their own enabled action set continue to use it instead. Disable this binding or the action set to make unassigned credentials fail closed.</p>
+  <form method="post" action="/admin/actions/good-qr" class="form-row">
+    <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+    <label for="good-qr-action">Default action set</label>
+    <select id="good-qr-action" name="action_set_id">
+      <option value="">No default action</option>
+      {% for item in enabled_action_sets %}
+      <option value="{{ item.id }}" {% if good_qr_binding_id == item.id %}selected{% endif %}>{{ item.name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="small">Save</button>
+  </form>
 </section>
 
 <section class="panel">

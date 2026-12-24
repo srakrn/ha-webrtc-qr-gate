@@ -520,6 +520,18 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE failure_bindings_v2 RENAME TO failure_bindings",
         ),
     ),
+    Migration(
+        10,
+        "default_good_qr_action",
+        (
+            """
+            CREATE TABLE good_qr_default (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                action_set_id TEXT NOT NULL REFERENCES action_sets(id) ON DELETE RESTRICT
+            )
+            """,
+        ),
+    ),
 )
 
 

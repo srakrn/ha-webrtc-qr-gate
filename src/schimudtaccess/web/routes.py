@@ -186,6 +186,8 @@ _NOTICE_MESSAGES = {
     "failure_cleared": "Failure action cleared.",
     "generic_qr_saved": "Generic QR notification action saved.",
     "generic_qr_cleared": "Generic QR notification action cleared.",
+    "good_qr_saved": "Default action for good QR saved.",
+    "good_qr_cleared": "Default action for good QR cleared.",
     "dispatch_policy_saved": "Failure-action budget updated.",
 }
 
@@ -699,12 +701,14 @@ def _render_actions_list(
         action_sets = store.list_sets()
         bindings = store.failure_bindings()
         generic_qr_binding_id = store.generic_qr_binding_id()
+        good_qr_binding_id = store.good_qr_binding_id()
         references = {item.id: store.references(item.id) for item in action_sets}
         policy = store.dispatch_policy()
     except ActionStoreError:
         action_sets = []
         bindings = {}
         generic_qr_binding_id = None
+        good_qr_binding_id = None
         references = {}
         policy = None
         error = error or "Action configuration is temporarily unavailable."
@@ -725,6 +729,7 @@ def _render_actions_list(
             failure_reasons=list(FAILURE_REASONS),
             failure_bindings=bindings,
             generic_qr_binding_id=generic_qr_binding_id,
+            good_qr_binding_id=good_qr_binding_id,
             enabled_action_sets=enabled_sets,
             policy_values=policy_values,
             ha_configured=request.app.state.settings.ha_configured,
@@ -889,6 +894,26 @@ async def action_generic_qr_update(request: Request, user: AdminUser) -> Respons
         else:
             _actions(request).clear_generic_qr_binding()
             notice = "generic_qr_cleared"
+    except (ValueError, ActionValidationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except ActionStoreError:
+        raise HTTPException(
+            status_code=503, detail="Action configuration is temporarily unavailable."
+        ) from None
+    return _redirect(f"/admin/actions?notice={notice}")
+
+
+@router.post("/admin/actions/good-qr")
+async def action_good_qr_update(request: Request, user: AdminUser) -> Response:
+    form = await _form_and_csrf(request, user)
+    try:
+        action_set_id = _text(form, "action_set_id").strip()
+        if action_set_id:
+            _actions(request).set_good_qr_binding(action_set_id)
+            notice = "good_qr_saved"
+        else:
+            _actions(request).clear_good_qr_binding()
+            notice = "good_qr_cleared"
     except (ValueError, ActionValidationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except ActionStoreError:

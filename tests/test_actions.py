@@ -218,3 +218,54 @@ def test_dispatch_policy_defaults_updates_and_validation(tmp_path: Path) -> None
                 window_seconds=window_seconds,
             )
     assert store.dispatch_policy() == updated
+
+
+def test_good_qr_default_binding_requires_enabled_set_and_clears(tmp_path: Path) -> None:
+    store, _engine = make_store(tmp_path)
+    entry = store.create_set(name="Entry", cooldown_seconds=30, automations=["automation.a"])
+    fallback = store.create_set(
+        name="Fallback", cooldown_seconds=30, automations=["automation.fallback"]
+    )
+    disabled = store.create_set(
+        name="Disabled", cooldown_seconds=30, automations=["automation.b"], enabled=False
+    )
+    assert store.good_qr_binding_id() is None
+    assert store.good_qr_plan() is None
+
+    with pytest.raises(ActionValidationError):
+        store.set_good_qr_binding(disabled.id)
+    with pytest.raises(ActionValidationError):
+        store.set_good_qr_binding("missing")
+
+    store.set_good_qr_binding(fallback.id)
+    assert store.good_qr_binding_id() == fallback.id
+    plan = store.good_qr_plan()
+    assert plan is not None
+    assert plan.name == "Fallback"
+    assert store.references(fallback.id).default_action is True
+    assert store.references(fallback.id).failure_rule is False
+    assert store.references(entry.id).default_action is False
+    with pytest.raises(ActionSetInUseError):
+        store.delete_set(fallback.id)
+
+    store.clear_good_qr_binding()
+    assert store.good_qr_binding_id() is None
+    assert store.good_qr_plan() is None
+    assert store.references(fallback.id).default_action is False
+    store.delete_set(fallback.id)
+
+
+def test_good_qr_default_fails_closed_when_set_is_disabled(tmp_path: Path) -> None:
+    store, _engine = make_store(tmp_path)
+    fallback = store.create_set(
+        name="Fallback", cooldown_seconds=30, automations=["automation.fallback"]
+    )
+    store.set_good_qr_binding(fallback.id)
+    store.update_set(
+        fallback.id,
+        name=fallback.name,
+        cooldown_seconds=fallback.cooldown_seconds,
+        automations=list(fallback.automations),
+        enabled=False,
+    )
+    assert store.good_qr_plan() is None

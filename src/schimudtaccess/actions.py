@@ -104,10 +104,13 @@ class ActionSetRecord:
 class ActionSetReferences:
     credentials: int
     failure_rule: bool
+    default_action: bool = False
 
     @property
     def total(self) -> int:
-        return self.credentials + (1 if self.failure_rule else 0)
+        return (
+            self.credentials + (1 if self.failure_rule else 0) + (1 if self.default_action else 0)
+        )
 
 
 def validate_action_set(
@@ -298,7 +301,18 @@ class ActionSetStore:
                     ).fetchone()
                     is not None
                 )
-                return ActionSetReferences(credentials=credentials, failure_rule=failure)
+                default_action = (
+                    conn.execute(
+                        "SELECT 1 FROM good_qr_default WHERE action_set_id = ? LIMIT 1",
+                        (action_set_id,),
+                    ).fetchone()
+                    is not None
+                )
+                return ActionSetReferences(
+                    credentials=credentials,
+                    failure_rule=failure,
+                    default_action=default_action,
+                )
         except (DatabaseError, sqlite3.Error) as exc:
             raise ActionStoreError("failed to read action set references") from exc
 
@@ -323,7 +337,14 @@ class ActionSetStore:
                     ).fetchone()
                     is not None
                 )
-                if credentials or failure:
+                default_action = (
+                    conn.execute(
+                        "SELECT 1 FROM good_qr_default WHERE action_set_id = ? LIMIT 1",
+                        (action_set_id,),
+                    ).fetchone()
+                    is not None
+                )
+                if credentials or failure or default_action:
                     raise ActionSetInUseError(
                         "action set is still referenced; disable it or change "
                         "those references first"
@@ -444,6 +465,44 @@ class ActionSetStore:
                 conn.execute("DELETE FROM failure_bindings WHERE reason = ?", (GENERIC_QR_TRIGGER,))
         except (DatabaseError, sqlite3.Error) as exc:
             raise ActionStoreError("failed to clear generic QR binding") from exc
+
+    def good_qr_binding_id(self) -> str | None:
+        """Return the default action set used when a valid credential has none."""
+        try:
+            with self._database.connection() as conn:
+                row = conn.execute(
+                    "SELECT action_set_id FROM good_qr_default WHERE id = 1"
+                ).fetchone()
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise ActionStoreError("failed to read default good QR binding") from exc
+        return None if row is None else str(row["action_set_id"])
+
+    def good_qr_plan(self) -> ActionPlan | None:
+        return self.resolve_plan(self.good_qr_binding_id())
+
+    def set_good_qr_binding(self, action_set_id: str) -> None:
+        record = self.get_set(action_set_id)
+        if record is None or not record.enabled:
+            raise ActionValidationError("default action requires an enabled action set")
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO good_qr_default (id, action_set_id)
+                    VALUES (1, ?)
+                    ON CONFLICT(id) DO UPDATE SET action_set_id = excluded.action_set_id
+                    """,
+                    (action_set_id,),
+                )
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise ActionStoreError("failed to save default good QR binding") from exc
+
+    def clear_good_qr_binding(self) -> None:
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                conn.execute("DELETE FROM good_qr_default WHERE id = 1")
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise ActionStoreError("failed to clear default good QR binding") from exc
 
     def dispatch_policy(self) -> ActionDispatchPolicy:
         try:

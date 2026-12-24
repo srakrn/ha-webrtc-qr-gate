@@ -1157,3 +1157,55 @@ def test_web_unrevoke_rename_notes_and_update_max_uses(tmp_path: Path) -> None:
         loaded = engine.get_credential(credential_id)
         assert loaded is not None and loaded.revoked_at is None
         assert engine.evaluate(issued.credential.token_hash).authorised is True
+
+
+def test_web_configures_default_good_qr_action(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        store = application.state.action_store
+        first = store.create_set(
+            name="First", cooldown_seconds=30, automations=["automation.first"]
+        )
+        second = store.create_set(
+            name="Second", cooldown_seconds=30, automations=["automation.second"]
+        )
+        page = client.get("/admin/actions")
+        assert page.status_code == 200
+        assert "Default action for good QR" in page.text
+
+        forbidden = client.post(
+            "/admin/actions/good-qr",
+            data={"action_set_id": first.id},
+        )
+        assert forbidden.status_code == 403
+
+        saved = client.post(
+            "/admin/actions/good-qr",
+            data={"csrf_token": user.csrf_token, "action_set_id": first.id},
+            follow_redirects=False,
+        )
+        assert saved.status_code == 303
+        assert saved.headers["location"] == "/admin/actions?notice=good_qr_saved"
+        assert store.good_qr_binding_id() == first.id
+        assert store.good_qr_plan() is not None
+
+        replaced = client.post(
+            "/admin/actions/good-qr",
+            data={"csrf_token": user.csrf_token, "action_set_id": second.id},
+            follow_redirects=False,
+        )
+        assert replaced.status_code == 303
+        assert store.good_qr_binding_id() == second.id
+
+        cleared = client.post(
+            "/admin/actions/good-qr",
+            data={"csrf_token": user.csrf_token, "action_set_id": ""},
+            follow_redirects=False,
+        )
+        assert cleared.status_code == 303
+        assert cleared.headers["location"] == "/admin/actions?notice=good_qr_cleared"
+        assert store.good_qr_binding_id() is None
+        assert store.good_qr_plan() is None

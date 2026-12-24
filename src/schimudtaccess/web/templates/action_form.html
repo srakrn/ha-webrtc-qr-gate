@@ -37,11 +37,11 @@
     <button type="submit" name="action" value="save">Save action set</button>
     <a class="button secondary" href="/admin/actions">Cancel</a>
     {% if action_set %}
-    <button type="submit" name="action" value="delete" class="secondary" {% if references.total %}disabled title="Referenced by credentials or failure rules"{% endif %}>Delete</button>
+    <button type="submit" name="action" value="delete" class="secondary" {% if references.total %}disabled title="Referenced by credentials, failure rules or the default good QR action"{% endif %}>Delete</button>
     {% endif %}
   </div>
   {% if action_set and references.total %}
-  <p class="help">This set cannot be deleted while referenced by {{ references.credentials }} credential{{ "" if references.credentials == 1 else "s" }}{% if references.failure_rule %} and a failure rule{% endif %}. Disable it or change those references first.</p>
+  <p class="help">This set cannot be deleted while referenced by {{ references.credentials }} credential{{ "" if references.credentials == 1 else "s" }}{% if references.failure_rule %}, a failure rule{% endif %}{% if references.default_action %}, the default good QR action{% endif %}. Disable it or change those references first.</p>
   {% endif %}
 </form>
 {% if action_set %}

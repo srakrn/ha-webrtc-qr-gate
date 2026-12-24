@@ -146,6 +146,8 @@ class AccessController:
                 stop=stopped,
             )
         plan = self._actions.resolve_plan(credential.action_set_id)
+        if plan is None and credential.action_set_id is None:
+            plan = self._good_qr_plan()
         if plan is None:
             reason = DenialReason.ACTION_SET_UNAVAILABLE
             logger.warning(
@@ -308,6 +310,13 @@ class AccessController:
             action_result=report.result.value if report is not None else None,
             dispatch=report,
         )
+
+    def _good_qr_plan(self) -> ActionPlan | None:
+        try:
+            return self._actions.good_qr_plan()
+        except ActionStoreError:
+            logger.exception("default good QR action lookup failed; failing closed")
+            return None
 
     def _generic_qr_plan(self) -> ActionPlan | None:
         try:

@@ -488,3 +488,67 @@ def test_suppressed_and_authorised_scans_do_not_consume_failure_budget(tmp_path:
     assert harness.controller.handle_candidate(other).action_result == "accepted"
     third = CredentialCandidate(token_hash=token_hash("unknown-three"))
     assert harness.controller.handle_candidate(third).action_result == "throttled"
+
+
+def test_good_qr_default_action_runs_for_credential_without_action_set(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    fallback = harness.store.create_set(
+        name="Fallback",
+        cooldown_seconds=30,
+        automations=["automation.default_entry"],
+    )
+    harness.store.set_good_qr_binding(fallback.id)
+    issued, candidate = harness.credential(use_default_set=False, action_set_id=None)
+
+    outcome = harness.controller.handle_candidate(candidate)
+
+    assert outcome.authorised is True
+    assert outcome.action_set == "Fallback"
+    assert outcome.action_result == "accepted"
+    assert harness.client.calls == ["automation.default_entry"]
+    assert harness.engine.get_credential(issued.credential.id).use_count == 1  # type: ignore[union-attr]
+
+
+def test_explicit_action_set_overrides_good_qr_default(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    fallback = harness.store.create_set(
+        name="Fallback",
+        cooldown_seconds=30,
+        automations=["automation.default_entry"],
+    )
+    harness.store.set_good_qr_binding(fallback.id)
+    _issued, candidate = harness.credential()
+
+    outcome = harness.controller.handle_candidate(candidate)
+
+    assert outcome.authorised is True
+    assert outcome.action_set == harness.entry.name
+    assert harness.client.calls == [
+        "automation.announce_visitor",
+        "automation.open_carport",
+    ]
+
+
+def test_disabled_good_qr_default_fails_closed(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    fallback = harness.store.create_set(
+        name="Fallback",
+        cooldown_seconds=30,
+        automations=["automation.default_entry"],
+    )
+    harness.store.set_good_qr_binding(fallback.id)
+    harness.store.update_set(
+        fallback.id,
+        name=fallback.name,
+        cooldown_seconds=fallback.cooldown_seconds,
+        automations=list(fallback.automations),
+        enabled=False,
+    )
+    issued, candidate = harness.credential(use_default_set=False, action_set_id=None)
+
+    outcome = harness.controller.handle_candidate(candidate)
+
+    assert outcome.authorised is False
+    assert outcome.reason is DenialReason.ACTION_SET_UNAVAILABLE
+    assert harness.client.calls == []
+    assert harness.engine.get_credential(issued.credential.id).use_count == 0  # type: ignore[union-attr]
