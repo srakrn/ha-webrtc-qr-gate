@@ -56,8 +56,8 @@ def test_home_assistant_state_mapping_and_headers() -> None:
     [
         ({"state": "closed"}, GateState.CLOSED),
         ({"state": "open"}, GateState.OPEN),
-        ({"state": "opening"}, GateState.OPEN),
-        ({"state": "closing"}, GateState.OPEN),
+        ({"state": "opening"}, GateState.MOVING),
+        ({"state": "closing"}, GateState.MOVING),
         ({"state": "unknown"}, GateState.UNKNOWN),
         ({"state": "unavailable"}, GateState.UNAVAILABLE),
         ({}, GateState.UNKNOWN),

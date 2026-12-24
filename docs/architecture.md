@@ -101,7 +101,8 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
   are not logged, stored, or passed to the handler.
 - `DuplicateSuppressor` emits a token hash once on first appearance and keeps
   suppressing it while visible (brief missed frames are tolerated). It re-arms
-  only after the code has been absent for `duplicate_suppression_seconds`.
+  only after scanned frames show absence for `duplicate_suppression_seconds`.
+  Stream interruptions reset any incomplete absence window.
 - Worker statistics (`WorkerStats`) count frames received/scanned, bounded
   buffer drops, stale drops, unrelated QR codes, duplicates suppressed,
   candidates emitted, scan FPS, detector time, reconnects and handler errors.
@@ -142,7 +143,8 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
   cross-midnight windows when end is earlier than start.
 - **Atomic redemption.** `redeem()` validates, increments `use_count` with a
   conditional `UPDATE` and inserts an audit row inside one `BEGIN IMMEDIATE`
-  transaction. Concurrent redemptions cannot double-spend; usage is never
+  transaction, with expiry and schedule checked after acquiring the write lock.
+  Concurrent redemptions cannot double-spend; usage is never
   refunded automatically so an ambiguous gate command cannot replay a
   consumed single-use credential. Storage failures roll back and return a
   fail-closed `engine_unavailable` denial.
@@ -150,7 +152,7 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
   UTC timestamp, credential ID (null for unknown tokens), 12-character
   fingerprint, access point, authorisation result, denial reason and nullable
   gate command/confirmation fields. `update_gate_outcome()` records
-  `submitted`/`failed`/`ambiguous` and separate confirmation timestamps.
+  `submitted`/`failed`/`ambiguous`/`cancelled` and separate confirmation timestamps.
   `audit_summary()` supplies counters; `list_audit_events()` filters by
   credential and bounded limit; `prune_audit_events()` enforces
   `audit_retention_days` on startup. Raw tokens and payloads are never stored
@@ -161,7 +163,7 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
 - `HomeAssistantGateController` uses the HA REST API with a least-privilege
   token against the configured entities. It calls only
   `cover.open_cover`; close/toggle operations do not exist in the adapter. It
-  maps state as `closed`, open/not-closed (`open|opening|closing`), unknown or
+  maps state as `closed`, `open`, moving (`opening|closing`), unknown or
   unavailable; HTTP/network errors make state unavailable. Command results:
   2xx -> `submitted`; 4xx -> `failed`; 5xx/timeout/transport exception ->
   `ambiguous`; nothing is retried. `MockGateController` never touches hardware;
@@ -171,8 +173,11 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
   Active flow: evaluate -> audit denials -> require gate exactly closed (deny
   gate reasons without consuming usage) -> atomic redeem -> one explicit open
   command -> record command result -> immediate/async confirmation poll
-  updating `gate_confirmed_at` separately -> publish access event. Gate state
-  failures and adapter exceptions fail closed; ambiguity after redemption
+  updating `gate_confirmed_at` only when the state reports `open` -> publish
+  access event. Disabling the scanner cancels work before redemption or command
+  submission; if usage has already been reserved, the audit logs `cancelled`
+  and retains the reservation. A command already submitted cannot be recalled.
+  Gate state failures and adapter exceptions fail closed; ambiguity after redemption
   consumes usage conservatively and is visible in the audit log.
 - Commands and events are never queued during outages; there is no automatic
   retry or close. Existing HA template guards and cooldown remain intact.

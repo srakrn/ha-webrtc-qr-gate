@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
@@ -191,6 +192,7 @@ def test_unknown_candidate_is_denied_and_audited(tmp_path: Path) -> None:
     ("gate_state", "expected_reason"),
     [
         (GateState.OPEN, DenialReason.GATE_NOT_CLOSED),
+        (GateState.MOVING, DenialReason.GATE_NOT_CLOSED),
         (GateState.UNKNOWN, DenialReason.GATE_STATE_UNKNOWN),
         (GateState.UNAVAILABLE, DenialReason.GATE_STATE_UNAVAILABLE),
     ],
@@ -356,3 +358,75 @@ def test_credential_expiry_and_access_point_handled(tmp_path: Path) -> None:
     assert other_issue.credential.id in {
         event.credential_id for event in engine.list_audit_events()
     }
+
+
+def test_credential_expiring_during_gate_check_is_not_redeemed(tmp_path: Path) -> None:
+    clock = FixedClock()
+
+    class DelayedGate(MockGateController):
+        def get_state(self) -> GateStatus:
+            clock.value = T0 + timedelta(seconds=2)
+            return super().get_state()
+
+    gate = DelayedGate()
+    settings = make_settings(database_path=tmp_path / "state.db")
+    engine = CredentialEngine.from_settings(settings, clock=clock)
+    engine.migrate()
+    controller = AccessController(
+        settings=settings, engine=engine, gate_controller=gate, runtime=RuntimeState(), clock=clock
+    )
+    issued, candidate = make_credential(
+        engine, credential_type=CredentialType.TEMPORARY, valid_until=T0 + timedelta(seconds=1)
+    )
+
+    assert controller.handle_candidate(candidate).reason is DenialReason.EXPIRED
+    assert gate.commands == ()
+    assert engine.get_credential(issued.credential.id).use_count == 0
+
+
+def test_disable_during_gate_check_does_not_consume_credential(tmp_path: Path) -> None:
+    stop = Event()
+
+    class InterruptedGate(MockGateController):
+        def get_state(self) -> GateStatus:
+            stop.set()
+            return super().get_state()
+
+    controller, engine, gate, _, _ = make_controller(tmp_path, gate=InterruptedGate())
+    issued, candidate = make_credential(engine, credential_type=CredentialType.SINGLE_USE)
+
+    assert not controller.handle_candidate(candidate, stop_event=stop).authorised
+    assert gate.commands == ()
+    assert engine.get_credential(issued.credential.id).use_count == 0
+
+
+def test_disable_after_reservation_records_cancelled_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop = Event()
+    controller, engine, gate, runtime, _ = make_controller(tmp_path)
+    _, candidate = make_credential(engine, credential_type=CredentialType.SINGLE_USE)
+    record_authorised = runtime.record_authorised
+
+    def disable_before_command(at: datetime) -> None:
+        record_authorised(at)
+        stop.set()
+
+    monkeypatch.setattr(runtime, "record_authorised", disable_before_command)
+    outcome = controller.handle_candidate(candidate, stop_event=stop)
+    assert outcome.gate_command_result == GateCommandResult.CANCELLED
+    assert gate.commands == ()
+    assert engine.list_audit_events()[0].gate_command_result == GateCommandResult.CANCELLED
+
+
+def test_movement_after_submitted_command_is_not_confirmation(tmp_path: Path) -> None:
+    gate = MockGateController(state_after_open=GateState.MOVING)
+    controller, engine, _, runtime, publisher = make_controller(
+        tmp_path, gate=gate, start_confirmation_threads=False
+    )
+    _, candidate = make_credential(engine)
+
+    assert not controller.handle_candidate(candidate).gate_confirmed
+    assert engine.list_audit_events()[0].gate_confirmed_at is None
+    assert runtime.snapshot().last_gate_confirmed_at is None
+    assert publisher.gate_events == []

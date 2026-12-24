@@ -28,7 +28,18 @@ def test_code_rearms_after_long_enough_absence() -> None:
 
     assert suppressor.filter(0.0, ["a"]) == ("a",)
     assert suppressor.filter(1.0, []) == ()
+    assert suppressor.filter(6.0, []) == ()
     assert suppressor.filter(6.5, ["a"]) == ("a",)
+
+
+def test_observation_interruption_resets_absence_evidence() -> None:
+    suppressor = DuplicateSuppressor(absence_seconds=5.0)
+
+    assert suppressor.filter(0.0, ["a"]) == ("a",)
+    assert suppressor.filter(1.0, []) == ()
+    suppressor.interrupt_observations()
+    assert suppressor.filter(10.0, []) == ()
+    assert suppressor.filter(10.5, ["a"]) == ()
 
 
 def test_different_codes_are_tracked_independently() -> None:
@@ -43,6 +54,7 @@ def test_stale_state_is_pruned() -> None:
     suppressor = DuplicateSuppressor(absence_seconds=5.0)
 
     suppressor.filter(0.0, ["a", "b"])
+    suppressor.filter(1.0, [])
     suppressor.filter(10.0, [])
 
     assert len(suppressor) == 0

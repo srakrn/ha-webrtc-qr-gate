@@ -91,7 +91,11 @@ class AccessController:
             for thread in threads:
                 thread.join(timeout=min(0.1, remaining))
 
-    def handle_candidate(self, candidate: CredentialCandidate) -> AccessOutcome:
+    def handle_candidate(
+        self, candidate: CredentialCandidate, *, stop_event: threading.Event | None = None
+    ) -> AccessOutcome:
+        if stop_event is not None and stop_event.is_set():
+            return AccessOutcome(False, None, None, None, False)
         now = ensure_utc(self._clock())
         fingerprint = candidate.fingerprint
         if self._dry_run:
@@ -172,9 +176,12 @@ class AccessController:
             return AccessOutcome(False, reason, audit.id if audit else None, None, False)
 
         gate_status = self._read_gate_state()
+        if stop_event is not None and stop_event.is_set():
+            return AccessOutcome(False, None, None, None, False)
         if gate_status.state is not GateState.CLOSED:
             reason = {
                 GateState.OPEN: DenialReason.GATE_NOT_CLOSED,
+                GateState.MOVING: DenialReason.GATE_NOT_CLOSED,
                 GateState.UNKNOWN: DenialReason.GATE_STATE_UNKNOWN,
                 GateState.UNAVAILABLE: DenialReason.GATE_STATE_UNAVAILABLE,
             }[gate_status.state]
@@ -202,9 +209,15 @@ class AccessController:
             )
             return AccessOutcome(False, reason, audit.id if audit else None, None, False)
 
-        redemption = self._engine.redeem(candidate.token_hash, self._access_point, at=now)
+        redemption = self._engine.redeem(
+            candidate.token_hash,
+            self._access_point,
+            cancelled=stop_event.is_set if stop_event is not None else None,
+        )
         if not redemption.decision.authorised:
-            reason = redemption.decision.reason or DenialReason.ENGINE_UNAVAILABLE
+            if redemption.decision.reason is None:
+                return AccessOutcome(False, None, None, None, False)
+            reason = redemption.decision.reason
             audit_id = redemption.audit_event_id
             if audit_id is None:
                 audit = self._record_denial(
@@ -240,9 +253,14 @@ class AccessController:
         audit_id = redemption.audit_event_id
         self._runtime.set_service_healthy(True)
         self._runtime.record_authorised(now)
-        outcome = self._issue_open_command()
+        if stop_event is not None and stop_event.is_set():
+            outcome = GateCommandOutcome(
+                GateCommandResult.CANCELLED, "scanner disabled before command submission"
+            )
+        else:
+            outcome = self._issue_open_command()
         command_result = outcome.result.value
-        if outcome.result is not GateCommandResult.SUBMITTED:
+        if outcome.result not in {GateCommandResult.SUBMITTED, GateCommandResult.CANCELLED}:
             logger.error(
                 "gate command did not submit fingerprint=%s result=%s detail=%s",
                 fingerprint,

@@ -10,7 +10,9 @@
   <section class="card">
     <h2>Scanner</h2>
     <p class="stat">
-      {% if snapshot.scanner_running %}
+      {% if snapshot.scanner_running and not snapshot.scanner_enabled %}
+        <span class="badge warn">Stopping</span>
+      {% elif snapshot.scanner_running %}
         <span class="badge">Running</span>
       {% else %}
         <span class="badge bad">Stopped</span>
@@ -21,10 +23,10 @@
     <p class="muted">Controller: {{ gate_controller }} &middot; Dry run: {{ "yes" if dry_run else "no" }}</p>
     <form method="post" action="/admin/scanner" class="actions">
       <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
-      {% if snapshot.scanner_running %}
+      {% if snapshot.scanner_enabled %}
         <input type="hidden" name="action" value="disable">
         <button type="submit" class="secondary">Disable scanner</button>
-      {% else %}
+      {% elif not snapshot.scanner_running %}
         <input type="hidden" name="action" value="enable">
         <button type="submit">Enable scanner</button>
       {% endif %}

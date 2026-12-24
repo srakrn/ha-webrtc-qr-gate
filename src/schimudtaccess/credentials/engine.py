@@ -277,19 +277,24 @@ class CredentialEngine:
         access_point: str,
         *,
         at: datetime | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> Redemption:
         """Atomically validate and consume one use of a credential.
 
         Validation, the usage counter increment and the audit event happen in
         one ``BEGIN IMMEDIATE`` transaction, so concurrent redemptions of a
         single-use credential cannot both succeed. Any storage failure rolls
-        back and returns a fail-closed denial.
+        back and returns a fail-closed denial. Cancellation before validation
+        returns without reserving usage or writing an audit row.
         """
-        now = self._resolve_time(at)
+        explicit_time = None if at is None else _coerce_datetime(at, "at")
         point = normalize_access_point(access_point)
         fingerprint = token_fingerprint(token_hash_value)
         try:
             with self._database.transaction(immediate=True) as conn:
+                if cancelled is not None and cancelled():
+                    return Redemption(AccessDecision(False, None, None, fingerprint), None, None)
+                now = explicit_time if explicit_time is not None else self._now()
                 row = conn.execute(
                     "SELECT * FROM credentials WHERE token_hash = ?", (token_hash_value,)
                 ).fetchone()

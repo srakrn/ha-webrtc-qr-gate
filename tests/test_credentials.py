@@ -4,6 +4,7 @@ import hashlib
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -64,6 +65,28 @@ def create_permanent(engine: CredentialEngine, **overrides: Any) -> Any:
     }
     values.update(overrides)
     return engine.create_credential(**values)
+
+
+def test_redemption_checks_expiry_after_waiting_for_write_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, clock = make_engine(tmp_path)
+    issued = create_permanent(
+        engine, credential_type=CredentialType.TEMPORARY, valid_until=T0 + timedelta(seconds=1)
+    )
+    transaction = engine.database.transaction
+
+    @contextmanager
+    def delayed_transaction(*, immediate: bool):
+        clock.advance(seconds=2)
+        with transaction(immediate=immediate) as conn:
+            yield conn
+
+    monkeypatch.setattr(engine.database, "transaction", delayed_transaction)
+    result = engine.redeem(issued.credential.token_hash, "carport_gate")
+
+    assert result.decision.reason is DenialReason.EXPIRED
+    assert result.decision.credential.use_count == 0
 
 
 def test_create_credential_stores_only_hash_and_hides_raw_token(tmp_path: Path) -> None:

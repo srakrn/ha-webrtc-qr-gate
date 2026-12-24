@@ -169,13 +169,16 @@ def test_worker_detects_candidates_and_suppresses_duplicates() -> None:
     assert stats.unrelated_qr_ignored == 2
 
 
-def test_worker_reconnects_without_overlapping_sessions() -> None:
+@pytest.mark.parametrize("same_code", [False, True])
+def test_worker_reconnects_without_overlapping_sessions(same_code: bool) -> None:
     registry = FakeRegistry()
     stop_event = threading.Event()
+    clock = FakeClock()
     emitted: list[str] = []
+    second_candidate = CANDIDATE_A if same_code else CANDIDATE_B
     detections = {
         0: FrameDetections((CANDIDATE_A,), 0),
-        1: FrameDetections((CANDIDATE_B,), 0),
+        1: FrameDetections((second_candidate,), 0),
     }
     session_index = [0]
 
@@ -184,7 +187,9 @@ def test_worker_reconnects_without_overlapping_sessions() -> None:
         session_index[0] += 1
 
         def close_callback() -> None:
-            if index == 1:
+            if index == 0:
+                clock.value += 10.0
+            else:
                 stop_event.set()
 
         return FakeSession(
@@ -199,10 +204,13 @@ def test_worker_reconnects_without_overlapping_sessions() -> None:
         lambda candidate: emitted.append(candidate.token_hash),
         session_factory=factory,
         detector=IndexedDetector(detections),
+        clock=clock,
     )
     stats = worker.run(stop_event=stop_event)
 
-    assert emitted == [CANDIDATE_A.token_hash, CANDIDATE_B.token_hash]
+    assert emitted == (
+        [CANDIDATE_A.token_hash] if same_code else [CANDIDATE_A.token_hash, CANDIDATE_B.token_hash]
+    )
     assert stats.stream_sessions == 2
     assert stats.reconnects == 1
     assert stats.frames_scanned == 2

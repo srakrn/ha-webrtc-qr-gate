@@ -92,7 +92,9 @@ def test_supervisor_enable_and_disable_with_fake_worker(tmp_path: Path) -> None:
     started = threading.Event()
     stop_seen = threading.Event()
 
-    def factory(_settings: Settings, _controller: object, _runtime: RuntimeState) -> FakeWorker:
+    def factory(
+        _settings: Settings, _controller: object, _runtime: RuntimeState, _stop_event: object
+    ) -> FakeWorker:
         return FakeWorker(started, stop_seen)
 
     supervisor = ScannerSupervisor(
@@ -118,6 +120,35 @@ def test_supervisor_enable_and_disable_with_fake_worker(tmp_path: Path) -> None:
     lock = ScannerLock(settings.scanner_lock_file)
     lock.acquire()
     lock.release()
+
+
+def test_supervisor_reports_stop_pending_until_worker_exits(tmp_path: Path) -> None:
+    import threading
+
+    runtime = RuntimeState()
+    worker_can_exit = threading.Event()
+
+    class BusyWorker:
+        def run(self, stop_event: threading.Event) -> None:
+            worker_can_exit.wait(timeout=5.0)
+
+    supervisor = ScannerSupervisor(
+        settings=supervisor_settings(tmp_path),
+        access_controller=object(),  # type: ignore[arg-type]
+        runtime=runtime,
+        worker_factory=lambda *_: BusyWorker(),
+    )
+
+    assert supervisor.enable()
+    try:
+        assert not supervisor.disable(timeout=0)
+        assert not supervisor.enable()
+        assert runtime.snapshot().scanner_running
+        assert not runtime.snapshot().scanner_enabled
+    finally:
+        worker_can_exit.set()
+        assert supervisor.disable()
+    assert not runtime.snapshot().scanner_running
 
 
 def test_supervisor_fails_when_url_missing_or_lock_conflict(tmp_path: Path) -> None:

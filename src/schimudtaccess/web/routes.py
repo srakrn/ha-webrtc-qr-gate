@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from schimudtaccess.auth import (
@@ -64,6 +65,7 @@ _NOTICE_MESSAGES = {
     "scanner_enabled": "Scanner enabled.",
     "scanner_enable_failed": "Scanner could not be started; check RTSP configuration and logs.",
     "scanner_disabled": "Scanner disabled.",
+    "scanner_stopping": "Scanner is still stopping. Check its status before enabling it again.",
     "revoked": "Credential revoked.",
 }
 
@@ -322,13 +324,13 @@ async def toggle_scanner(request: Request, user: AdminUser) -> RedirectResponse:
     _settings, _auth, _runtime, supervisor = _services(request)
     action = _text(form, "action")
     if action == "enable":
-        enabled = supervisor.enable()
+        enabled = await run_in_threadpool(supervisor.enable)
         return _redirect(
             "/admin?notice=" + ("scanner_enabled" if enabled else "scanner_enable_failed")
         )
     if action == "disable":
-        supervisor.disable()
-        return _redirect("/admin?notice=scanner_disabled")
+        stopped = await run_in_threadpool(supervisor.disable)
+        return _redirect("/admin?notice=" + ("scanner_disabled" if stopped else "scanner_stopping"))
     raise HTTPException(status_code=400, detail="Unknown scanner action.")
 
 

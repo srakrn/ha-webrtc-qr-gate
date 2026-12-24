@@ -50,6 +50,7 @@ class DenialReason(StrEnum):
 
 
 class GateCommandResult(StrEnum):
+    CANCELLED = "cancelled"
     SUBMITTED = "submitted"
     FAILED = "failed"
     AMBIGUOUS = "ambiguous"

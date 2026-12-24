@@ -120,6 +120,7 @@ class ScannerWorker:
         stats = WorkerStats(started_at=clock())
         deadline = stats.started_at + max_seconds if max_seconds is not None else None
         backoff = settings.reconnect_min_seconds
+        max_observation_gap = max(2.0 / settings.scan_fps, settings.stale_frame_seconds)
 
         try:
             while not stop.is_set() and not self._expired(clock(), deadline):
@@ -168,8 +169,14 @@ class ScannerWorker:
                             now = clock()
                             if now - frame.received_at > settings.stale_frame_seconds:
                                 stats.frames_dropped_stale += 1
+                                self._suppressor.interrupt_observations()
                                 continue
 
+                            if (
+                                last_frame_at is not None
+                                and now - last_frame_at > max_observation_gap
+                            ):
+                                self._suppressor.interrupt_observations()
                             last_frame_at = now
                             stats.last_frame_at = now
                             frames_this_session += 1
@@ -177,6 +184,7 @@ class ScannerWorker:
                             self._notify("record_worker_frame")
                             self._scan_frame(frame.image, now, stats)
                 finally:
+                    self._suppressor.interrupt_observations()
                     session.close()
                     self._notify("record_worker_session_ended")
                     summary = session.exit_summary() if session_started_ok else ""
@@ -217,6 +225,7 @@ class ScannerWorker:
             detections = self._detector.detect(image)
         except Exception as exc:
             stats.scan_errors += 1
+            self._suppressor.interrupt_observations()
             logger.warning("QR detection failed: %s", type(exc).__name__)
             return
         stats.detection_seconds += time.perf_counter() - start

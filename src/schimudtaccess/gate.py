@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 class GateState(StrEnum):
     CLOSED = "closed"
     OPEN = "open"
+    MOVING = "moving"
     UNKNOWN = "unknown"
     UNAVAILABLE = "unavailable"
 
@@ -182,8 +183,10 @@ class HomeAssistantGateController:
             return GateStatus(GateState.UNKNOWN, utc_now(), "invalid state response")
         if raw_state == "closed":
             return GateStatus(GateState.CLOSED, utc_now(), "closed")
-        if raw_state in {"open", "opening", "closing"}:
+        if raw_state == "open":
             return GateStatus(GateState.OPEN, utc_now(), raw_state)
+        if raw_state in {"opening", "closing"}:
+            return GateStatus(GateState.MOVING, utc_now(), raw_state)
         if raw_state == "unavailable":
             return GateStatus(GateState.UNAVAILABLE, utc_now(), "entity unavailable")
         return GateStatus(GateState.UNKNOWN, utc_now(), f"unexpected state {raw_state!r}")
