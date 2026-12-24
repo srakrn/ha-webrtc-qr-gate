@@ -629,3 +629,47 @@ def test_web_configures_action_sets_failures_and_credential_assignment(tmp_path:
         assert updated.enabled is False
         assert updated.cooldown_seconds == 45
         assert updated.automations == ("automation.announce_visitor",)
+
+
+def test_web_configures_failure_action_budget(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        page = client.get("/admin/actions")
+        assert page.status_code == 200
+        assert "Failure-action budget" in page.text
+
+        forbidden = client.post(
+            "/admin/actions/dispatch-policy",
+            data={"max_invocations": "3", "window_seconds": "45"},
+        )
+        assert forbidden.status_code == 403
+
+        saved = client.post(
+            "/admin/actions/dispatch-policy",
+            data={
+                "csrf_token": user.csrf_token,
+                "max_invocations": "3",
+                "window_seconds": "45.5",
+            },
+            follow_redirects=False,
+        )
+        assert saved.status_code == 303
+        assert saved.headers["location"] == "/admin/actions?notice=dispatch_policy_saved"
+        policy = application.state.action_store.dispatch_policy()
+        assert policy.failure_action_max_invocations == 3
+        assert policy.failure_action_window_seconds == 45.5
+
+        invalid = client.post(
+            "/admin/actions/dispatch-policy",
+            data={
+                "csrf_token": user.csrf_token,
+                "max_invocations": "0",
+                "window_seconds": "45",
+            },
+        )
+        assert invalid.status_code == 400
+        assert "from 1 to 10000" in invalid.text
+        assert application.state.action_store.dispatch_policy().failure_action_max_invocations == 3

@@ -324,10 +324,10 @@ class ActionDispatcher:
         audit_event_id: int | None,
         credential_fingerprint: str,
         at: datetime,
+        detail: str = "global failure-action budget exhausted; not attempted",
     ) -> DispatchReport:
         """Record that a failure action was withheld by the global budget."""
         timestamp = ensure_utc(at)
-        detail = "global failure-action budget exhausted; not attempted"
         attempts = tuple(
             ActionAttempt(position, action, ActionResult.THROTTLED, detail)
             for position, action in enumerate(plan.actions, start=1)

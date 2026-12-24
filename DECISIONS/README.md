@@ -25,4 +25,5 @@ This directory contains the project's Architecture Decision Records (ADRs) in th
 | [0012](0012-local-admin-authentication.md) | Local admin authentication and optional TOTP | Accepted |
 | [0013](0013-configurable-scan-actions.md) | Configurable scan actions and persistent cooldowns | Superseded in part by 0014 |
 | [0014](0014-database-web-actions-without-access-points.md) | Web-managed action sets without access points | Accepted |
-| [0015](0015-global-failure-action-budget.md) | Bound failure-action invocations with a persistent global budget | Accepted |
+| [0015](0015-global-failure-action-budget.md) | Bound failure-action invocations with a persistent global budget | Superseded in part by 0016 |
+| [0016](0016-web-configured-failure-budget.md) | Configure the failure-action budget in the web interface | Accepted |

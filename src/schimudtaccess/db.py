@@ -470,6 +470,29 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        8,
+        "web_configured_dispatch_policy",
+        (
+            """
+            CREATE TABLE action_dispatch_policy (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                failure_action_max_invocations INTEGER NOT NULL CHECK (
+                    failure_action_max_invocations BETWEEN 1 AND 10000
+                ),
+                failure_action_window_seconds REAL NOT NULL CHECK (
+                    failure_action_window_seconds > 0
+                    AND failure_action_window_seconds <= 86400
+                )
+            )
+            """,
+            """
+            INSERT INTO action_dispatch_policy (
+                id, failure_action_max_invocations, failure_action_window_seconds
+            ) VALUES (1, 10, 60.0)
+            """,
+        ),
+    ),
 )
 
 

@@ -374,10 +374,26 @@ class AccessController:
                 now=now,
                 stopped=stopped,
             )
+        try:
+            policy = self._actions.dispatch_policy()
+        except ActionStoreError:
+            logger.exception(
+                "failure-action policy unavailable; suppressing dispatch fingerprint=%s",
+                fingerprint,
+            )
+            report = self._dispatcher.throttle(
+                plan,
+                audit_event_id=audit_event_id,
+                credential_fingerprint=fingerprint,
+                at=now,
+                detail="failure-action policy unavailable; not attempted",
+            )
+            self._runtime.record_action(ensure_utc(self._clock()), report.result.value)
+            return report
         allowed = self._failure_budget.consume(
             cost=len(plan.actions),
-            limit=self._settings.failure_action_max_invocations,
-            window_seconds=self._settings.failure_action_window_seconds,
+            limit=policy.failure_action_max_invocations,
+            window_seconds=policy.failure_action_window_seconds,
             now=now,
         )
         if not allowed:
@@ -387,8 +403,8 @@ class AccessController:
                 fingerprint,
                 plan.name,
                 len(plan.actions),
-                self._settings.failure_action_max_invocations,
-                self._settings.failure_action_window_seconds,
+                policy.failure_action_max_invocations,
+                policy.failure_action_window_seconds,
             )
             report = self._dispatcher.throttle(
                 plan,

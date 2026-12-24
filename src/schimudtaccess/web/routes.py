@@ -142,6 +142,7 @@ _NOTICE_MESSAGES = {
     "action_assigned": "Credential action set updated.",
     "failure_saved": "Failure action saved.",
     "failure_cleared": "Failure action cleared.",
+    "dispatch_policy_saved": "Failure-action budget updated.",
 }
 
 _LOGIN_ERROR_MESSAGES = {
@@ -164,10 +165,6 @@ def _services(request: Request) -> tuple[Settings, AuthService, RuntimeState, Sc
         app.state.runtime,
         app.state.scanner_supervisor,
     )
-
-
-def _settings(request: Request) -> Settings:
-    return cast(Settings, request.app.state.settings)
 
 
 def _engine(request: Request) -> Any:
@@ -642,19 +639,31 @@ def _action_context(
     )
 
 
-@router.get("/admin/actions", response_class=HTMLResponse)
-def actions_list(request: Request, user: AdminUser) -> HTMLResponse:
+def _render_actions_list(
+    request: Request,
+    user: SessionUser,
+    *,
+    error: str | None = None,
+    policy_values: dict[str, str] | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
     store = _actions(request)
-    error_message: str | None = None
     try:
         action_sets = store.list_sets()
         bindings = store.failure_bindings()
         references = {item.id: store.references(item.id) for item in action_sets}
+        policy = store.dispatch_policy()
     except ActionStoreError:
         action_sets = []
         bindings = {}
         references = {}
-        error_message = "Action configuration is temporarily unavailable."
+        policy = None
+        error = error or "Action configuration is temporarily unavailable."
+    if policy_values is None:
+        policy_values = {
+            "max_invocations": str(policy.failure_action_max_invocations) if policy else "",
+            "window_seconds": (f"{policy.failure_action_window_seconds:g}" if policy else ""),
+        }
     enabled_sets = [item for item in action_sets if item.enabled]
     return _render(
         request,
@@ -667,12 +676,48 @@ def actions_list(request: Request, user: AdminUser) -> HTMLResponse:
             failure_reasons=list(FAILURE_REASONS),
             failure_bindings=bindings,
             enabled_action_sets=enabled_sets,
-            failure_action_max_invocations=_settings(request).failure_action_max_invocations,
-            failure_action_window_seconds=_settings(request).failure_action_window_seconds,
-            failure_reason_label=lambda value: _label_filter(value, _DENIAL_REASON_LABELS),
-            error=error_message,
+            policy_values=policy_values,
+            error=error,
         ),
+        status_code=status_code,
     )
+
+
+@router.get("/admin/actions", response_class=HTMLResponse)
+def actions_list(request: Request, user: AdminUser) -> HTMLResponse:
+    return _render_actions_list(request, user)
+
+
+@router.post("/admin/actions/dispatch-policy")
+async def action_dispatch_policy_update(request: Request, user: AdminUser) -> Response:
+    form = await _form_and_csrf(request, user)
+    values = {
+        "max_invocations": _text(form, "max_invocations"),
+        "window_seconds": _text(form, "window_seconds"),
+    }
+    try:
+        try:
+            max_invocations = int(values["max_invocations"].strip())
+            window_seconds = float(values["window_seconds"].strip())
+        except ValueError as exc:
+            raise ActionValidationError("budget values must be numbers") from exc
+        _actions(request).update_dispatch_policy(
+            max_invocations=max_invocations,
+            window_seconds=window_seconds,
+        )
+    except ActionValidationError as exc:
+        return _render_actions_list(
+            request, user, error=str(exc), policy_values=values, status_code=400
+        )
+    except ActionStoreError:
+        return _render_actions_list(
+            request,
+            user,
+            error="Action configuration is temporarily unavailable.",
+            policy_values=values,
+            status_code=503,
+        )
+    return _redirect("/admin/actions?notice=dispatch_policy_saved")
 
 
 @router.get("/admin/actions/new", response_class=HTMLResponse)

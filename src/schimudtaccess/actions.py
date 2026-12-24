@@ -29,6 +29,8 @@ FAILURE_REASONS = (
     DenialReason.ACTION_SET_UNAVAILABLE,
 )
 _FAILURE_REASON_VALUES = frozenset(reason.value for reason in FAILURE_REASONS)
+DEFAULT_FAILURE_ACTION_MAX_INVOCATIONS = 10
+DEFAULT_FAILURE_ACTION_WINDOW_SECONDS = 60.0
 
 
 class ActionValidationError(ValueError):
@@ -67,6 +69,12 @@ class ActionPlan:
     name: str
     cooldown_seconds: float
     actions: tuple[Action, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ActionDispatchPolicy:
+    failure_action_max_invocations: int
+    failure_action_window_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +143,28 @@ def validate_action_set(
         seen.add(automation)
         normalized.append(automation)
     return cleaned_name, float(cooldown_seconds), tuple(normalized)
+
+
+def validate_dispatch_policy(
+    *, max_invocations: int, window_seconds: float
+) -> ActionDispatchPolicy:
+    if (
+        isinstance(max_invocations, bool)
+        or not isinstance(max_invocations, int)
+        or not 1 <= max_invocations <= 10000
+    ):
+        raise ActionValidationError("maximum invocations must be an integer from 1 to 10000")
+    if (
+        isinstance(window_seconds, bool)
+        or not isinstance(window_seconds, int | float)
+        or window_seconds <= 0
+        or window_seconds > 86400
+    ):
+        raise ActionValidationError("window must be greater than 0 and at most 86400 seconds")
+    return ActionDispatchPolicy(
+        failure_action_max_invocations=max_invocations,
+        failure_action_window_seconds=float(window_seconds),
+    )
 
 
 class ActionSetStore:
@@ -375,6 +405,54 @@ class ActionSetStore:
                 conn.execute("DELETE FROM failure_bindings WHERE reason = ?", (reason.value,))
         except (DatabaseError, sqlite3.Error) as exc:
             raise ActionStoreError("failed to clear failure binding") from exc
+
+    def dispatch_policy(self) -> ActionDispatchPolicy:
+        try:
+            with self._database.connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT failure_action_max_invocations, failure_action_window_seconds
+                    FROM action_dispatch_policy
+                    WHERE id = 1
+                    """
+                ).fetchone()
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise ActionStoreError("failed to read dispatch policy") from exc
+        if row is None:
+            return ActionDispatchPolicy(
+                failure_action_max_invocations=DEFAULT_FAILURE_ACTION_MAX_INVOCATIONS,
+                failure_action_window_seconds=DEFAULT_FAILURE_ACTION_WINDOW_SECONDS,
+            )
+        return ActionDispatchPolicy(
+            failure_action_max_invocations=int(row["failure_action_max_invocations"]),
+            failure_action_window_seconds=float(row["failure_action_window_seconds"]),
+        )
+
+    def update_dispatch_policy(
+        self, *, max_invocations: int, window_seconds: float
+    ) -> ActionDispatchPolicy:
+        policy = validate_dispatch_policy(
+            max_invocations=max_invocations, window_seconds=window_seconds
+        )
+        try:
+            with self._database.transaction(immediate=True) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO action_dispatch_policy (
+                        id, failure_action_max_invocations, failure_action_window_seconds
+                    ) VALUES (1, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        failure_action_max_invocations = excluded.failure_action_max_invocations,
+                        failure_action_window_seconds = excluded.failure_action_window_seconds
+                    """,
+                    (
+                        policy.failure_action_max_invocations,
+                        policy.failure_action_window_seconds,
+                    ),
+                )
+        except (DatabaseError, sqlite3.Error) as exc:
+            raise ActionStoreError("failed to save dispatch policy") from exc
+        return policy
 
     def _record(self, conn: sqlite3.Connection, row: sqlite3.Row) -> ActionSetRecord:
         steps = tuple(

@@ -140,3 +140,30 @@ def test_disabling_failure_set_stops_failure_actions(tmp_path: Path) -> None:
         enabled=False,
     )
     assert store.failure_plan(DenialReason.EXPIRED) is None
+
+
+def test_dispatch_policy_defaults_updates_and_validation(tmp_path: Path) -> None:
+    store, engine = make_store(tmp_path)
+    policy = store.dispatch_policy()
+    assert policy.failure_action_max_invocations == 10
+    assert policy.failure_action_window_seconds == 60.0
+
+    updated = store.update_dispatch_policy(max_invocations=3, window_seconds=12.5)
+    assert updated.failure_action_max_invocations == 3
+    assert updated.failure_action_window_seconds == 12.5
+    persisted = ActionSetStore(engine.database).dispatch_policy()
+    assert persisted == updated
+
+    for max_invocations, window_seconds in [
+        (0, 60.0),
+        (10001, 60.0),
+        (True, 60.0),
+        (5, 0.0),
+        (5, 86401.0),
+    ]:
+        with pytest.raises(ActionValidationError):
+            store.update_dispatch_policy(
+                max_invocations=max_invocations,  # type: ignore[arg-type]
+                window_seconds=window_seconds,
+            )
+    assert store.dispatch_policy() == updated

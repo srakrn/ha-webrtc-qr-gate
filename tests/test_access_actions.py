@@ -71,6 +71,8 @@ class Harness:
         cooldown: float = 30,
         client: FakeClient | None = None,
         settings: Settings | None = None,
+        failure_max: int = 10,
+        failure_window: float = 60.0,
     ) -> None:
         self.settings = settings or Settings(
             _env_file=None,
@@ -88,6 +90,9 @@ class Harness:
             name="Carport entry",
             cooldown_seconds=cooldown,
             automations=["automation.announce_visitor", "automation.open_carport"],
+        )
+        self.store.update_dispatch_policy(
+            max_invocations=failure_max, window_seconds=failure_window
         )
         self.unmatched = self.store.create_set(
             name="Unmatched scan",
@@ -334,13 +339,8 @@ def test_in_flight_claim_blocks_rescan_even_after_cooldown_elapsed(tmp_path: Pat
 
 
 def test_global_failure_budget_throttles_unique_fake_credentials(tmp_path: Path) -> None:
-    settings = Settings(
-        _env_file=None,
-        dry_run=False,
-        failure_action_max_invocations=1,
-        failure_action_window_seconds=60,
-    )
-    harness = Harness(tmp_path, settings=settings)
+    settings = Settings(_env_file=None, dry_run=False)
+    harness = Harness(tmp_path, settings=settings, failure_max=1, failure_window=60)
     first = CredentialCandidate(token_hash=token_hash("unknown-one"))
     second = CredentialCandidate(token_hash=token_hash("unknown-two"))
     third = CredentialCandidate(token_hash=token_hash("unknown-three"))
@@ -374,13 +374,8 @@ def test_global_failure_budget_throttles_unique_fake_credentials(tmp_path: Path)
 
 
 def test_suppressed_and_authorised_scans_do_not_consume_failure_budget(tmp_path: Path) -> None:
-    settings = Settings(
-        _env_file=None,
-        dry_run=False,
-        failure_action_max_invocations=2,
-        failure_action_window_seconds=60,
-    )
-    harness = Harness(tmp_path, settings=settings)
+    settings = Settings(_env_file=None, dry_run=False)
+    harness = Harness(tmp_path, settings=settings, failure_max=2, failure_window=60)
     _issued, credential = harness.credential()
     assert harness.controller.handle_candidate(credential).action_result == "accepted"
 

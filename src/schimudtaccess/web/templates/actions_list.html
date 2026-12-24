@@ -49,7 +49,7 @@
 
 <section class="panel">
   <h2>Failure actions</h2>
-  <p class="help">These actions run when a valid-looking SchimudtAccess credential is denied. Anyone can present such a credential, so do <strong>not</strong> bind an automation that can open physical access here. Failure invocations share a global budget of {{ failure_action_max_invocations }} automation invocation{{ "" if failure_action_max_invocations == 1 else "s" }} per {{ "%g" | format(failure_action_window_seconds) }} seconds; excess attempts are recorded as throttled without calling Home Assistant.</p>
+  <p class="help">These actions run when a valid-looking SchimudtAccess credential is denied. Anyone can present such a credential, so do <strong>not</strong> bind an automation that can open physical access here. Excess attempts beyond the budget below are recorded as throttled without calling Home Assistant.</p>
   {% for reason in failure_reasons %}
   {% set binding = failure_bindings.get(reason) %}
   <form method="post" action="/admin/actions/failures/{{ reason.value }}" class="form-row">
@@ -64,5 +64,18 @@
     <button type="submit" class="small">Save</button>
   </form>
   {% endfor %}
+</section>
+
+<section class="panel">
+  <h2>Failure-action budget</h2>
+  <p class="help">Global limit across all credentials and failure rules. A dispatch is charged for every automation it would trigger. Changes apply to the next failure attempt and do not reset the current budget window.</p>
+  <form method="post" action="/admin/actions/dispatch-policy" class="form-row">
+    <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+    <label for="max_invocations">Maximum automation invocations</label>
+    <input id="max_invocations" name="max_invocations" type="number" min="1" max="10000" step="1" required value="{{ policy_values.max_invocations }}">
+    <label for="window_seconds">Per window (seconds)</label>
+    <input id="window_seconds" name="window_seconds" type="number" min="0.001" max="86400" step="any" required value="{{ policy_values.window_seconds }}">
+    <button type="submit" class="small">Save budget</button>
+  </form>
 </section>
 {% endblock %}
