@@ -1,6 +1,6 @@
 [project]
 name = "schimudtaccess"
-version = "1.0.0b9"
+version = "1.0.0b10"
 description = "Self-hosted QR-based physical access control for the carport gate."
 readme = "README.md"
 requires-python = ">=3.12"
