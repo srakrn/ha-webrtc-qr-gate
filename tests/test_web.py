@@ -400,6 +400,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
         assert created.status_code == 200
         assert "Credential created" in created.text
         assert "data:image/png;base64," in created.text
+        assert created.text.count('target="_blank" rel="noopener"') == 4
         for label in (
             "Download QR PNG",
             "Download QR SVG",
