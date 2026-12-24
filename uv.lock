@@ -1252,7 +1252,7 @@ wheels = [
 
 [[package]]
 name = "schimudtaccess"
-version = "1.0.0b12"
+version = "1.0.0b13"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
