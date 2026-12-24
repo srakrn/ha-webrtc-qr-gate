@@ -77,6 +77,7 @@ def _build_services(
         client=HttpAutomationClient(settings),
         ledger=DispatchLedger(credential_engine.database),
     )
+    app.state.action_dispatcher = dispatcher
 
     def on_scanner_command(enable: bool) -> None:
         supervisor = getattr(app.state, "scanner_supervisor", None)

@@ -11,6 +11,30 @@
 </header>
 
 <section class="panel">
+  <h2>Home Assistant connection</h2>
+  <p class="help">Tests the deployment's Home Assistant URL and token with a read-only API request. It does not trigger any automation.</p>
+  <p>
+    {% if ha_configured %}
+    <span class="result good">Configured</span>
+    {% else %}
+    <span class="result bad">Not configured</span>
+    <span class="muted">Set <code>SCHIMUDTACCESS_HA_URL</code> and <code>SCHIMUDTACCESS_HA_TOKEN</code>, then recreate the service.</span>
+    {% endif %}
+  </p>
+  {% if connection_result %}
+  <p role="status">
+    <strong>Connection test:</strong>
+    <span class="result {{ connection_result.result | action_result_class }}">{{ connection_result.result | action_result_label }}</span>
+    <span class="muted">— {{ connection_result.detail }}</span>
+  </p>
+  {% endif %}
+  <form method="post" action="/admin/actions/test-connection">
+    <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+    <button type="submit" class="secondary">Test connection</button>
+  </form>
+</section>
+
+<section class="panel">
   <h2>Action sets</h2>
   {% if action_sets %}
   <div class="table-wrap">

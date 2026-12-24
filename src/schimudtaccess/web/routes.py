@@ -20,6 +20,11 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from schimudtaccess.action_dispatch import (
+    ActionDispatcher,
+    DispatchReport,
+    TriggerOutcome,
+)
 from schimudtaccess.actions import (
     FAILURE_REASONS,
     ActionSetInUseError,
@@ -97,6 +102,14 @@ _ACTION_RESULT_LABELS = {
     "skipped": "Not attempted",
     "throttled": "Throttled",
 }
+_ACTION_RESULT_CLASSES = {
+    "accepted": "good",
+    "rejected": "bad",
+    "ambiguous": "warn",
+    "pending": "warn",
+    "skipped": "warn",
+    "throttled": "bad",
+}
 
 
 def _localtime_filter(value: object, timezone_name: str) -> str:
@@ -142,6 +155,9 @@ templates.env.filters["denial_reason_label"] = lambda value: _label_filter(
 )
 templates.env.filters["action_result_label"] = lambda value: _label_filter(
     value, _ACTION_RESULT_LABELS
+)
+templates.env.filters["action_result_class"] = lambda value: _ACTION_RESULT_CLASSES.get(
+    str(value), "warn"
 )
 
 router = APIRouter()
@@ -635,6 +651,7 @@ def _action_context(
     action_set: Any | None = None,
     references: Any | None = None,
     error: str | None = None,
+    test_report: DispatchReport | None = None,
 ) -> dict[str, Any]:
     if values is None:
         if action_set is not None:
@@ -658,6 +675,7 @@ def _action_context(
         action_set=action_set,
         references=references,
         error=error,
+        test_report=test_report,
     )
 
 
@@ -667,6 +685,7 @@ def _render_actions_list(
     *,
     error: str | None = None,
     policy_values: dict[str, str] | None = None,
+    connection_result: TriggerOutcome | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
     store = _actions(request)
@@ -699,6 +718,8 @@ def _render_actions_list(
             failure_bindings=bindings,
             enabled_action_sets=enabled_sets,
             policy_values=policy_values,
+            ha_configured=request.app.state.settings.ha_configured,
+            connection_result=connection_result,
             error=error,
         ),
         status_code=status_code,
@@ -708,6 +729,18 @@ def _render_actions_list(
 @router.get("/admin/actions", response_class=HTMLResponse)
 def actions_list(request: Request, user: AdminUser) -> HTMLResponse:
     return _render_actions_list(request, user)
+
+
+@router.post("/admin/actions/test-connection", response_class=HTMLResponse)
+async def action_test_connection(request: Request, user: AdminUser) -> HTMLResponse:
+    await _form_and_csrf(request, user)
+    dispatcher: ActionDispatcher = request.app.state.action_dispatcher
+    outcome = await run_in_threadpool(dispatcher.check_connection)
+    runtime: RuntimeState = request.app.state.runtime
+    if outcome.ha_reachable is not None:
+        runtime.set_ha_connected(outcome.ha_reachable)
+    logger.info("admin Home Assistant connection test result=%s", outcome.result.value)
+    return _render_actions_list(request, user, connection_result=outcome)
 
 
 @router.post("/admin/actions/dispatch-policy")
@@ -797,6 +830,42 @@ def action_detail(request: Request, action_set_id: str, user: AdminUser) -> HTML
         request,
         "action_form.html",
         _action_context(request, user, action_set=action_set, references=references),
+    )
+
+
+@router.post("/admin/actions/{action_set_id}/test", response_class=HTMLResponse)
+async def action_test(request: Request, action_set_id: str, user: AdminUser) -> HTMLResponse:
+    await _form_and_csrf(request, user)
+    store = _actions(request)
+    try:
+        action_set = store.get_set(action_set_id)
+        if action_set is None:
+            raise HTTPException(status_code=404, detail="Action set not found.")
+        references = store.references(action_set_id)
+    except ActionStoreError:
+        raise HTTPException(
+            status_code=503, detail="Action configuration is temporarily unavailable."
+        ) from None
+    dispatcher: ActionDispatcher = request.app.state.action_dispatcher
+    report = await run_in_threadpool(dispatcher.test_plan, action_set.plan())
+    runtime: RuntimeState = request.app.state.runtime
+    if report.ha_reachable is not None:
+        runtime.set_ha_connected(report.ha_reachable)
+    logger.info(
+        "admin action test action_set_id=%s result=%s",
+        action_set_id,
+        report.result.value,
+    )
+    return _render(
+        request,
+        "action_form.html",
+        _action_context(
+            request,
+            user,
+            action_set=action_set,
+            references=references,
+            test_report=report,
+        ),
     )
 
 

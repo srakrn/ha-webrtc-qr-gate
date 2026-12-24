@@ -371,3 +371,7 @@ class Settings(BaseSettings, LensCorrection):
     @property
     def mqtt_configured(self) -> bool:
         return bool(self.mqtt_host.strip())
+
+    @property
+    def ha_configured(self) -> bool:
+        return bool(self.ha_url.strip() and self.ha_token is not None)

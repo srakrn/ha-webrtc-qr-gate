@@ -70,6 +70,25 @@ ambiguous transport result, or restart. Audit rows retain the action set name
 and each attempt's `pending`, `accepted`, `rejected`, `ambiguous`, or `skipped`
 state in `action_dispatches` and `action_attempts`.
 
+## Testing from the admin interface
+
+The **Actions** page includes a **Home Assistant connection** check that sends
+a read-only authenticated `GET /api/` to the configured Home Assistant URL and
+reports whether the deployment settings are missing, accepted, rejected or
+unreachable. It does not trigger an automation and updates the dashboard's
+Home Assistant connectivity status. The check uses the same URL, bearer token,
+TLS verification and timeout settings as real dispatches.
+
+Each saved action set has a **Test saved action** button on its detail page.
+An explicit test triggers the saved automations once, in order, stopping after
+the first rejected or ambiguous result; later actions are shown as not
+attempted and nothing is retried. It uses the real dispatch client and can
+physically open or close access immediately, even when the set is disabled or
+the service is in dry-run mode. A test does not consume credential uses,
+cooldowns or the failure-action budget, and it does not create audit events,
+dispatch-ledger rows or MQTT access events. Both tests require admin
+authentication and CSRF validation.
+
 ## Dry run
 
 With `SCHIMUDTACCESS_DRY_RUN=true`, credentials are evaluated and logged but no

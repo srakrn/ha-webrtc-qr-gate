@@ -44,4 +44,44 @@
   <p class="help">This set cannot be deleted while referenced by {{ references.credentials }} credential{{ "" if references.credentials == 1 else "s" }}{% if references.failure_rule %} and a failure rule{% endif %}. Disable it or change those references first.</p>
   {% endif %}
 </form>
+{% if action_set %}
+<section class="panel spaced">
+  <h2>Test saved action</h2>
+  <p class="help">Triggers the saved automations in this set once, in order, exactly as a real scan would. <strong>This can physically open or close access immediately.</strong> The test does not consume credential uses, cooldowns or the failure-action budget, and it is not recorded in the audit log.</p>
+  <form method="post" action="/admin/actions/{{ action_set.id }}/test">
+    <input type="hidden" name="csrf_token" value="{{ user.csrf_token }}">
+    <button type="submit" class="secondary">Test saved action</button>
+  </form>
+  {% if test_report %}
+  <div class="spaced" role="status">
+    <p>
+      <strong>Test result:</strong>
+      <span class="result {{ test_report.result | action_result_class }}">{{ test_report.result | action_result_label }}</span>
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Automation</th>
+            <th>Result</th>
+            <th>Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for attempt in test_report.attempts %}
+          <tr>
+            <td data-label="#" class="num">{{ attempt.position }}</td>
+            <td data-label="Automation"><span class="mono">{{ attempt.action.automation }}</span></td>
+            <td data-label="Result"><span class="result {{ attempt.result | action_result_class }}">{{ attempt.result | action_result_label }}</span></td>
+            <td data-label="Detail">{{ attempt.detail }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}

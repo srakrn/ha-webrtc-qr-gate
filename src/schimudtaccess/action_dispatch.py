@@ -39,12 +39,21 @@ class TriggerOutcome:
 class AutomationClient(Protocol):
     def trigger(self, automation: str) -> TriggerOutcome: ...
 
+    def check_connection(self) -> TriggerOutcome: ...
+
 
 class UnconfiguredAutomationClient:
     def trigger(self, automation: str) -> TriggerOutcome:
         return TriggerOutcome(
             ActionResult.REJECTED,
             "Home Assistant is not configured; action was not sent",
+            None,
+        )
+
+    def check_connection(self) -> TriggerOutcome:
+        return TriggerOutcome(
+            ActionResult.REJECTED,
+            "Home Assistant is not configured; connection was not tested",
             None,
         )
 
@@ -102,6 +111,45 @@ class HttpAutomationClient:
             True,
         )
 
+    def check_connection(self) -> TriggerOutcome:
+        if not self._base_url or not self._headers:
+            return TriggerOutcome(
+                ActionResult.REJECTED,
+                "Home Assistant is not configured; connection was not tested",
+                None,
+            )
+        url = f"{self._base_url}/api/"
+        try:
+            response = self._get(url)
+        except httpx.TimeoutException:
+            return TriggerOutcome(
+                ActionResult.AMBIGUOUS,
+                "Home Assistant connection timed out",
+                False,
+            )
+        except httpx.HTTPError:
+            return TriggerOutcome(
+                ActionResult.AMBIGUOUS,
+                "Home Assistant connection failed",
+                False,
+            )
+        if 200 <= response.status_code < 300:
+            return TriggerOutcome(
+                ActionResult.ACCEPTED, "Home Assistant connection succeeded", True
+            )
+        if 400 <= response.status_code < 500:
+            detail = (
+                f"Home Assistant rejected credentials (HTTP {response.status_code})"
+                if response.status_code in {401, 403}
+                else f"Home Assistant returned HTTP {response.status_code}"
+            )
+            return TriggerOutcome(ActionResult.REJECTED, detail, True)
+        return TriggerOutcome(
+            ActionResult.AMBIGUOUS,
+            f"Home Assistant returned HTTP {response.status_code}",
+            True,
+        )
+
     def _post(self, url: str, automation: str) -> httpx.Response:
         payload = {"entity_id": automation}
         if self._client is not None:
@@ -110,6 +158,12 @@ class HttpAutomationClient:
             )
         with httpx.Client(timeout=self._timeout, verify=self._verify) as client:
             return client.post(url, headers=self._headers, json=payload)
+
+    def _get(self, url: str) -> httpx.Response:
+        if self._client is not None:
+            return self._client.get(url, headers=self._headers, timeout=self._timeout)
+        with httpx.Client(timeout=self._timeout, verify=self._verify) as client:
+            return client.get(url, headers=self._headers)
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,6 +369,41 @@ class ActionDispatcher:
             if outcome.result is not ActionResult.ACCEPTED:
                 stopped = True
         self._ledger.complete(dispatch_id, at=ensure_utc(utc_now()))
+        return DispatchReport(plan.name, tuple(attempts), ha_reachable)
+
+    def check_connection(self) -> TriggerOutcome:
+        try:
+            return self._client.check_connection()
+        except Exception as exc:
+            logger.error("Home Assistant connection check failed error=%s", type(exc).__name__)
+            return TriggerOutcome(
+                ActionResult.AMBIGUOUS,
+                f"connection test failed ({type(exc).__name__})",
+                False,
+            )
+
+    def test_plan(self, plan: ActionPlan) -> DispatchReport:
+        """Run an explicit admin test once, without ledger, cooldown or budget."""
+        attempts: list[ActionAttempt] = []
+        stopped = False
+        ha_reachable: bool | None = None
+        for position, action in enumerate(plan.actions, start=1):
+            if stopped:
+                attempts.append(
+                    ActionAttempt(
+                        position,
+                        action,
+                        ActionResult.SKIPPED,
+                        "an earlier action did not complete successfully",
+                    )
+                )
+                continue
+            outcome = self._invoke(action)
+            if outcome.ha_reachable is not None:
+                ha_reachable = outcome.ha_reachable
+            attempts.append(ActionAttempt(position, action, outcome.result, outcome.detail))
+            if outcome.result is not ActionResult.ACCEPTED:
+                stopped = True
         return DispatchReport(plan.name, tuple(attempts), ha_reachable)
 
     def throttle(

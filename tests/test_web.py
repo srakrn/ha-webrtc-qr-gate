@@ -12,6 +12,12 @@ from fastapi.testclient import TestClient
 from httpx import Response
 
 from oidc_fake import FakeOidcProvider
+from schimudtaccess.action_dispatch import (
+    ActionDispatcher,
+    ActionResult,
+    DispatchLedger,
+    TriggerOutcome,
+)
 from schimudtaccess.auth import AuthService, OidcClient, SessionSigner, SessionUser
 from schimudtaccess.config import Settings
 from schimudtaccess.credentials import CredentialType, DenialReason, token_hash
@@ -894,3 +900,108 @@ def test_web_configures_failure_action_budget(tmp_path: Path) -> None:
         assert invalid.status_code == 400
         assert "from 1 to 10000" in invalid.text
         assert application.state.action_store.dispatch_policy().failure_action_max_invocations == 3
+
+
+class FakeHomeAssistantClient:
+    def __init__(
+        self,
+        *,
+        connection: TriggerOutcome | None = None,
+        triggers: list[TriggerOutcome] | None = None,
+    ) -> None:
+        self.connection = connection or TriggerOutcome(
+            ActionResult.ACCEPTED, "Home Assistant connection succeeded", True
+        )
+        self.triggers = list(triggers or [])
+        self.connection_calls = 0
+        self.calls: list[str] = []
+
+    def check_connection(self) -> TriggerOutcome:
+        self.connection_calls += 1
+        return self.connection
+
+    def trigger(self, automation: str) -> TriggerOutcome:
+        self.calls.append(automation)
+        if self.triggers:
+            return self.triggers.pop(0)
+        return TriggerOutcome(ActionResult.ACCEPTED, "trigger accepted", True)
+
+
+def test_web_tests_home_assistant_connection(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path, ha_url="https://ha.test", ha_token="token")
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        page = client.get("/admin/actions")
+        assert page.status_code == 200
+        assert "Home Assistant connection" in page.text
+        assert "Configured" in page.text
+        assert "Test connection" in page.text
+
+        forbidden = client.post("/admin/actions/test-connection", data={})
+        assert forbidden.status_code == 403
+
+        fake = FakeHomeAssistantClient()
+        application.state.action_dispatcher = ActionDispatcher(
+            client=fake,
+            ledger=DispatchLedger(application.state.credential_engine.database),
+        )
+        result = client.post(
+            "/admin/actions/test-connection",
+            data={"csrf_token": user.csrf_token},
+        )
+        assert result.status_code == 200
+        assert "Home Assistant connection succeeded" in result.text
+        assert fake.connection_calls == 1
+        assert application.state.runtime.snapshot().ha_connected is True
+
+
+def test_web_action_test_reports_attempts_without_audit_or_cooldown(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path, ha_url="https://ha.test", ha_token="token")
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        install_session(client, settings, token)
+        entry = application.state.action_store.create_set(
+            name="Three steps",
+            cooldown_seconds=30,
+            automations=["automation.one", "automation.two", "automation.three"],
+        )
+        fake = FakeHomeAssistantClient(
+            triggers=[
+                TriggerOutcome(ActionResult.ACCEPTED, "trigger accepted", True),
+                TriggerOutcome(ActionResult.REJECTED, "HTTP 400 from HA", True),
+                TriggerOutcome(ActionResult.ACCEPTED, "must not run", True),
+            ]
+        )
+        application.state.action_dispatcher = ActionDispatcher(
+            client=fake,
+            ledger=DispatchLedger(application.state.credential_engine.database),
+        )
+        detail = client.get(f"/admin/actions/{entry.id}")
+        assert detail.status_code == 200
+        assert "Test saved action" in detail.text
+
+        forbidden = client.post(f"/admin/actions/{entry.id}/test", data={})
+        assert forbidden.status_code == 403
+        missing = client.post(
+            "/admin/actions/missing/test",
+            data={"csrf_token": user.csrf_token},
+        )
+        assert missing.status_code == 404
+
+        tested = client.post(
+            f"/admin/actions/{entry.id}/test",
+            data={"csrf_token": user.csrf_token},
+        )
+        assert tested.status_code == 200
+        assert "Test result" in tested.text
+        assert "HTTP 400 from HA" in tested.text
+        assert "Not attempted" in tested.text
+        assert fake.calls == ["automation.one", "automation.two"]
+        assert application.state.runtime.snapshot().ha_connected is True
+        with application.state.credential_engine.database.connection() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM action_dispatches").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM action_attempts").fetchone()[0] == 0

@@ -194,7 +194,11 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   visibly `pending`.
 - `HttpAutomationClient` calls only Home Assistant's `automation.trigger`. HTTP
   2xx is accepted, 4xx rejected, and 5xx/transport failures are ambiguous. The
-  eventual automation result is outside this service's control.
+  eventual automation result is outside this service's control. The admin UI
+  exposes CSRF-protected **Test connection** (`GET /api/` read-only) and
+  **Test saved action** controls; manual action tests use the same client once
+  per automation in order and skip credential usage, cooldowns, the failure
+  budget and the dispatch ledger.
 - `RuntimeState` tracks scanner/stream/HA/service health, FPS, last scan,
   authorised/denied counters/timestamps and the last action result for the
   dashboard and MQTT.

@@ -31,3 +31,4 @@ This directory contains the project's Architecture Decision Records (ADRs) in th
 | [0018](0018-regenerate-qr-credentials.md) | Regenerate QR credentials by rotating token hashes | Accepted |
 | [0019](0019-optional-expiry-for-all-credentials.md) | Optional expiry for all credential types | Accepted |
 | [0020](0020-bundle-google-sans-font.md) | Bundle Google Sans for visitor pass PNG rendering | Accepted |
+| [0021](0021-admin-home-assistant-tests.md) | Admin tests for Home Assistant connection and saved actions | Accepted |

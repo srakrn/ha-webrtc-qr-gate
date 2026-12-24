@@ -130,6 +130,7 @@ def test_phase3_and_4_defaults() -> None:
     assert settings.mqtt_discovery_prefix == "homeassistant"
     assert settings.mqtt_topic_prefix == "schimudtaccess"
     assert settings.mqtt_configured is False
+    assert settings.ha_configured is False
     assert settings.oidc_configured is False
     assert settings.session_cookie_secure is True
     assert settings.ha_verify_tls is True
@@ -170,7 +171,12 @@ def test_oidc_and_mqtt_configured_flags() -> None:
         oidc_admin_group="app_admin",
         session_secret="x" * 32,
         mqtt_host="broker.example.test",
+        ha_url="https://ha.example.test",
+        ha_token="token",
     )
 
     assert settings.oidc_configured is True
     assert settings.mqtt_configured is True
+    assert settings.ha_configured is True
+    assert make_settings(ha_url="https://ha.example.test").ha_configured is False
+    assert make_settings(ha_token="token").ha_configured is False

@@ -44,6 +44,13 @@ is served. Unauthenticated GETs redirect to login; unauthenticated POSTs return
 | POST | `/admin/credentials/{id}/regenerate` | Rotate token and show a new one-time QR/pass (CSRF) |
 | POST | `/admin/credentials/{id}/expiry` | Update credential expiry (CSRF) |
 | POST | `/admin/credentials/{id}/action-set` | Assign action set (CSRF) |
+| GET | `/admin/actions` | Manage action sets, failure actions, failure-action budget and Home Assistant connection tests |
+| GET/POST | `/admin/actions/new` | Create action set (CSRF) |
+| GET/POST | `/admin/actions/{id}` | View/edit/delete action set (CSRF for mutations) |
+| POST | `/admin/actions/test-connection` | Read-only Home Assistant connection test (CSRF) |
+| POST | `/admin/actions/{id}/test` | Trigger the saved action set once as an explicit admin test (CSRF) |
+| POST | `/admin/actions/failures/{reason}` | Bind/clear a failure-action set (CSRF) |
+| POST | `/admin/actions/dispatch-policy` | Update the failure-action budget (CSRF) |
 | GET | `/admin/audit` | Filterable audit log (`credential_id`, `limit`) |
 
 Credential creation shows the raw payload/QR/visitor pass only once; later

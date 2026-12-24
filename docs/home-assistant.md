@@ -24,6 +24,13 @@ state confirmation polling were removed by ADR 0013. Do not bind an automation
 that can open physical access to a failure reason an arbitrary visitor can
 trigger.
 
+Operators can test the configured connection and a saved action set from the
+admin **Actions** page. The connection test makes a read-only `GET /api/`
+request. The saved-action test invokes the same `automation.trigger` client
+once per automation in order without retries; it bypasses credential usage,
+cooldowns, the failure-action budget and the audit ledger, and can cause
+physical effects. See [actions.md](actions.md).
+
 ## MQTT discovery entities
 
 Set `SCHIMUDTACCESS_MQTT_HOST` to enable MQTT (disabled when empty). Defaults:
