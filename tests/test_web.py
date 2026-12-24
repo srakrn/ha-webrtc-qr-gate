@@ -796,6 +796,8 @@ def test_web_stylesheet_is_served(tmp_path: Path) -> None:
         assert response.headers["content-type"].startswith("text/css")
         assert "--accent" in response.text
         assert "--accent: #b20000" in response.text
+        assert ".logo--schimudt" in response.text
+        assert "--logo-red: currentColor" in response.text
 
 
 def test_web_brand_logo_assets_are_served(tmp_path: Path) -> None:
