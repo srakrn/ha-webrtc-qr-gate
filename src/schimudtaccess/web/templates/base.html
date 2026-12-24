@@ -1,10 +1,12 @@
 <!doctype html>
+{% from "_logos.html" import schimudt_logo, schimudtaccess_horizontal, schimudtaccess_compact %}
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#B20000">
   <title>{% block title %}SchimudtACCESS{% endblock %}</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/svg+xml" href="/static/logos/schimudtaccess-mark.svg">
   <link rel="stylesheet" href="/static/app.css">
   {% block head %}{% endblock %}
 </head>
@@ -31,7 +33,7 @@
   <div class="{{ 'app-shell' if user else 'public-shell' }}">
     {% if user %}
     <aside class="sidebar">
-      <a class="brand" href="/admin">Schimudt<span>ACCESS</span></a>
+      <a class="brand" href="/admin" aria-label="SchimudtACCESS dashboard">{{ schimudtaccess_compact() }}</a>
       <a class="button sidebar-cta" href="/admin/credentials/new">Create credential</a>
       <nav class="sidebar-nav" aria-label="Primary navigation">
         {{ navigation(current_path) }}
@@ -50,7 +52,7 @@
     <div class="{{ 'workspace' if user else 'public-column' }}">
       {% if user %}
       <header class="mobile-header">
-        <a class="brand" href="/admin">Schimudt<span>ACCESS</span></a>
+        <a class="brand" href="/admin" aria-label="SchimudtACCESS dashboard">{{ schimudtaccess_compact() }}</a>
         <details class="menu-drawer">
           <summary>Menu</summary>
           <nav class="mobile-menu" aria-label="Mobile navigation">
@@ -71,7 +73,7 @@
       </header>
       {% else %}
       <header class="public-header">
-        <a class="brand" href="/">Schimudt<span>ACCESS</span></a>
+        <a class="brand" href="/" aria-label="SchimudtACCESS">{{ schimudtaccess_horizontal() }}</a>
       </header>
       {% endif %}
 
@@ -82,7 +84,12 @@
       </main>
       {% if user %}
       <footer class="site-footer">
-        Keep this interface on the LAN or VPN. QR codes and visitor passes work as keys.
+        <p>Keep this interface on the LAN or VPN. QR codes and visitor passes work as keys.</p>
+        <p class="footer-brand">{{ schimudt_logo() }}<span>SchimudtACCESS is a Schimudt product.</span></p>
+      </footer>
+      {% else %}
+      <footer class="site-footer public-footer">
+        <p class="footer-brand">{{ schimudt_logo() }}<span>SchimudtACCESS is a Schimudt product.</span></p>
       </footer>
       {% endif %}
     </div>

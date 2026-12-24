@@ -409,6 +409,7 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
         assert "Visitor One" in pass_html
         assert "How to use" in pass_html
         assert "SchimudtACCESS" in pass_html
+        assert "logo--schimudtaccess-stacked" in pass_html
         assert "<svg" in pass_html
         assert "viewBox=" in pass_html
         assert "/admin" not in pass_html
@@ -532,6 +533,24 @@ def test_web_stylesheet_is_served(tmp_path: Path) -> None:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/css")
         assert "--accent" in response.text
+        assert "--accent: #b20000" in response.text
+
+
+def test_web_brand_logo_assets_are_served(tmp_path: Path) -> None:
+    settings = web_settings(tmp_path)
+    names = (
+        "schimudt",
+        "schimudtaccess-horizontal",
+        "schimudtaccess-stacked",
+        "schimudtaccess-compact",
+        "schimudtaccess-mark",
+    )
+    with TestClient(create_app(settings)) as client:
+        for name in names:
+            response = client.get(f"/static/logos/{name}.svg")
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("image/svg+xml")
+            assert "viewBox=" in response.text
 
 
 def test_web_configures_action_sets_failures_and_credential_assignment(tmp_path: Path) -> None:
