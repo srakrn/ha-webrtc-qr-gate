@@ -78,6 +78,16 @@ that touch real infrastructure.
 - Prefer standard library and small, boring solutions; keep the admin interface
   independent of the scanning worker.
 
+## Version control
+
+- Commit early and commit often. Keep each commit small and focused on one logical
+  change, fix, decision or phase milestone; do not bundle multiple phases into one
+  commit.
+- Commit once a change is verified (tests/lint/typecheck as applicable) and the
+  working tree is free of unrelated edits.
+- Never commit `.env`, real secrets, database files, captured frames/data or
+  temporary preview artifacts.
+
 ## Commands
 
 ```sh
