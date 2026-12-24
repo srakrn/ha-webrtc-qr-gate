@@ -242,9 +242,11 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   25-module QR (33x33 including ZXing's quiet zone), exported at compact
   scale/size with SVG export also available and inline SVG in visitor passes.
   The raw token/payload is shown only once at creation. Visitor passes are
-  self-contained downloadable HTML with inline CSS/QR (no admin navigation,
-  no external network assets) and are not persisted; after creation they
-  cannot be regenerated (revoke and reissue).
+  self-contained downloadable HTML with inline CSS/logo/QR (no admin
+  navigation, no external network assets) and a 1080×1920 phone-screen PNG
+  composed with Pillow from the `zxing-cpp` matrix; both formats size the QR
+  as large as fits without scrolling/overflow, and are not persisted; after
+  creation they cannot be regenerated (revoke and reissue).
 - Dashboard calls gate health and shows scanner/camera/HA/service status,
   counters, recent audit events, active credential count and process/host
   resource figures.

@@ -45,7 +45,17 @@ from schimudtaccess.credentials import (
 )
 from schimudtaccess.db import Database, DatabaseError
 from schimudtaccess.local_auth import LOGIN_WINDOW_SECONDS, LoginRateLimited
-from schimudtaccess.passes import html_data_uri, qr_data_uri, qr_svg_data_uri, qr_svg_text
+from schimudtaccess.passes import (
+    VISITOR_PASS_INSTRUCTIONS,
+    VISITOR_PASS_WARNING,
+    VisitorPassData,
+    html_data_uri,
+    png_data_uri,
+    qr_data_uri,
+    qr_svg_data_uri,
+    qr_svg_text,
+    render_visitor_pass_png,
+)
 from schimudtaccess.runtime import RuntimeState, system_resources
 from schimudtaccess.scanner.calibration import load_lens_correction, save_lens_correction
 from schimudtaccess.supervisor import ScannerSupervisor
@@ -994,12 +1004,25 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
     qr_uri = qr_data_uri(issued.payload)
     qr_svg = qr_svg_text(issued.payload)
     qr_svg_uri = qr_svg_data_uri(issued.payload)
+    pass_data = VisitorPassData(
+        name=issued.credential.name,
+        valid_from=_localtime_filter(issued.credential.valid_from, settings.timezone),
+        valid_until=(
+            _localtime_filter(issued.credential.valid_until, settings.timezone)
+            if issued.credential.valid_until is not None
+            else None
+        ),
+        max_uses=issued.credential.max_uses,
+        payload=issued.payload,
+    )
     pass_html = templates.get_template("pass.html").render(
-        credential=issued.credential,
+        pass_data=pass_data,
         qr_svg=qr_svg,
-        timezone_name=settings.timezone,
+        instructions=VISITOR_PASS_INSTRUCTIONS,
+        warning=VISITOR_PASS_WARNING,
     )
     pass_uri = html_data_uri(pass_html)
+    pass_png_uri = png_data_uri(render_visitor_pass_png(pass_data))
     return _render(
         request,
         "credential_created.html",
@@ -1012,6 +1035,7 @@ async def credential_create(request: Request, user: AdminUser) -> HTMLResponse:
             qr_data_uri=qr_uri,
             qr_svg_data_uri=qr_svg_uri,
             pass_data_uri=pass_uri,
+            pass_png_data_uri=pass_png_uri,
         ),
     )
 

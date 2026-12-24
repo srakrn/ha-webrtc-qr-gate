@@ -38,7 +38,7 @@ is served. Unauthenticated GETs redirect to login; unauthenticated POSTs return
 | GET | `/admin` | Dashboard and scanner enable/disable |
 | POST | `/admin/scanner` | Toggle scanner supervisor (CSRF) |
 | GET | `/admin/credentials` | List active or all credentials |
-| GET/POST | `/admin/credentials/new` | Create credential; returns one-time QR/pass page |
+| GET/POST | `/admin/credentials/new` | Create credential; returns one-time QR/pass page (HTML and PNG visitor pass downloads) |
 | GET | `/admin/credentials/{id}` | Credential details and usage history |
 | POST | `/admin/credentials/{id}/revoke` | Revoke credential (CSRF) |
 | GET | `/admin/audit` | Filterable audit log (`credential_id`, `limit`) |

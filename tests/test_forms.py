@@ -2,19 +2,25 @@ from __future__ import annotations
 
 import struct
 from datetime import UTC, datetime, time
+from io import BytesIO
 
 import numpy as np
 import pytest
 import zxingcpp
+from PIL import Image
 
 from schimudtaccess.credentials import RecurringWindow, build_payload, generate_token
 from schimudtaccess.passes import (
+    PASS_PNG_HEIGHT,
+    PASS_PNG_WIDTH,
+    VisitorPassData,
     encode_grayscale_png,
     qr_data_uri,
     qr_matrix,
     qr_png_bytes,
     qr_svg_data_uri,
     qr_svg_text,
+    render_visitor_pass_png,
 )
 from schimudtaccess.web.forms import (
     parse_local_datetime,
@@ -94,3 +100,34 @@ def test_qr_png_is_valid_and_decodable() -> None:
         qr_png_bytes(payload, scale=0)
     with pytest.raises(ValueError):
         qr_svg_text(payload, module_scale=0)
+
+
+def test_visitor_pass_png_fits_phone_canvas_and_qr_decodes() -> None:
+    payload = build_payload(generate_token())
+    data = VisitorPassData(
+        name="Alex — visitor",
+        valid_from="24 Dec 2026, 16:00",
+        valid_until="01 Jan 2027, 12:00",
+        max_uses=3,
+        payload=payload,
+    )
+    png = render_visitor_pass_png(data)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert png[16:24] == struct.pack(">II", PASS_PNG_WIDTH, PASS_PNG_HEIGHT)
+    image = Image.open(BytesIO(png))
+    assert image.size == (PASS_PNG_WIDTH, PASS_PNG_HEIGHT)
+    results = zxingcpp.read_barcodes(np.array(image.convert("L")))
+    assert [item.text for item in results] == [payload]
+
+
+def test_visitor_pass_png_rejects_content_that_cannot_fit() -> None:
+    payload = build_payload(generate_token())
+    data = VisitorPassData(
+        name="x " * 800,
+        valid_from="24 Dec 2026, 16:00",
+        valid_until=None,
+        max_uses=None,
+        payload=payload,
+    )
+    with pytest.raises(ValueError, match="does not fit"):
+        render_visitor_pass_png(data)

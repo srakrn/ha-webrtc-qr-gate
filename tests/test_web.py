@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import re
+import struct
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -409,12 +410,23 @@ def test_dashboard_credentials_creation_pass_revoke_and_audit(tmp_path: Path) ->
         assert "Visitor One" in pass_html
         assert "How to use" in pass_html
         assert "SchimudtACCESS" in pass_html
-        assert "logo--schimudtaccess-stacked" in pass_html
+        assert "logo--schimudtaccess-compact" in pass_html
         assert "<svg" in pass_html
         assert "viewBox=" in pass_html
         assert "/admin" not in pass_html
         assert "Sign out" not in pass_html
         assert "csrf_token" not in pass_html
+        assert "Download pass PNG" in created.text
+        assert "Download pass HTML" in created.text
+        pass_png = re.search(
+            r'href="data:image/png;base64,([A-Za-z0-9+/=]+)" '
+            r'download="schimudtaccess-pass-[^"]+\.png"',
+            created.text,
+        )
+        assert pass_png is not None
+        pass_png_bytes = base64.b64decode(pass_png.group(1))
+        assert pass_png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        assert struct.unpack(">II", pass_png_bytes[16:24]) == (1080, 1920)
 
         listing = client.get("/admin/credentials")
         assert listing.status_code == 200
