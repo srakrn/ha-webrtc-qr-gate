@@ -42,6 +42,11 @@ def build_ffmpeg_command(settings: Settings) -> list[str]:
         raise ValueError("SCHIMUDTACCESS_RTSP_URL is required to start the scanner")
 
     filters: list[str] = [f"fps={_format_number(settings.scan_fps)}"]
+    if settings.scan_lens_correction:
+        filters.append(
+            f"lenscorrection=k1={settings.scan_lens_k1}:k2={settings.scan_lens_k2}"
+            f":cx={settings.scan_lens_cx}:cy={settings.scan_lens_cy}:i=bilinear"
+        )
     region = settings.scan_region_value
     if region is not None:
         filters.append(f"crop={region.width}:{region.height}:{region.x}:{region.y}")

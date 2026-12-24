@@ -74,6 +74,26 @@ def test_build_ffmpeg_command_without_optional_settings() -> None:
     filter_arg = command[command.index("-vf") + 1]
     assert filter_arg.startswith("fps=2.5,scale=")
     assert "crop=" not in filter_arg
+    assert "lenscorrection=" not in filter_arg
+
+
+def test_lens_correction_runs_after_sampling_before_crop_and_scale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SCHIMUDTACCESS_SCAN_LENS_CORRECTION", "true")
+    monkeypatch.setenv("SCHIMUDTACCESS_SCAN_LENS_K1", "-0.25")
+    monkeypatch.setenv("SCHIMUDTACCESS_SCAN_LENS_K2", "-0.1")
+    monkeypatch.setenv("SCHIMUDTACCESS_SCAN_LENS_CX", "0.47")
+    monkeypatch.setenv("SCHIMUDTACCESS_SCAN_LENS_CY", "0.53")
+    command = build_ffmpeg_command(make_settings(scan_region="100,50,300,200"))
+
+    filters = command[command.index("-vf") + 1].split(",")
+    assert filters[:4] == [
+        "fps=3",
+        "lenscorrection=k1=-0.25:k2=-0.1:cx=0.47:cy=0.53:i=bilinear",
+        "crop=300:200:100:50",
+        "scale=640:480:force_original_aspect_ratio=decrease",
+    ]
 
 
 def test_build_ffmpeg_command_requires_rtsp_url() -> None:

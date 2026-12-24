@@ -20,6 +20,25 @@ Home Assistant interaction was performed.
 
 ## Phase 1 environment and method
 
+### Live D235 lens correction smoke test (2026-12-24)
+
+Two consecutive 25 s CLI dry-runs on the development Mac used the live
+`tapo_d235_sd` go2rtc stream, sampled at 3 FPS and output at 640×480 without a
+crop. The corrected run used `k1=-0.25`, `k2=-0.10`, and a centered optical
+axis. These trial coefficients reduced visible curvature in a daylight frame;
+they are uncalibrated.
+
+| Correction | Frames scanned | Scan errors | Reconnects | CPU (% of one core) |
+|---|---:|---:|---:|---:|
+| Off | 51 | 0 | 0 | 3.56% |
+| On | 39 | 0 | 1 | 7.61% |
+
+The corrected run recovered after its first RTSP session returned 404. The
+runs used different frames and had different startup times, so the table does
+not isolate the filter's CPU cost. No QR test target was presented. Measuring
+decode success and time to first decode still requires printed and phone QR
+targets at the expected presentation positions in daylight and at night.
+
 ### Synthetic end-to-end dry-run
 
 The target x86 scanner VM was not used for this run; measurements are on the

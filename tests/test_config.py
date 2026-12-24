@@ -21,6 +21,7 @@ def test_safe_defaults() -> None:
     assert settings.rtsp_url is None
     assert settings.rtsp_url_value is None
     assert settings.scan_region_value is None
+    assert settings.scan_lens_correction is False
 
 
 def test_secret_rtsp_url_is_not_exposed_in_repr() -> None:
@@ -72,6 +73,10 @@ def test_invalid_scan_region_is_rejected(value: str) -> None:
         {"scan_width": 0},
         {"scan_height": 8192},
         {"scan_width": -10},
+        {"scan_lens_k1": -1.01},
+        {"scan_lens_k2": "nan"},
+        {"scan_lens_cx": -0.01},
+        {"scan_lens_cy": 1.01},
         {"frame_buffer_size": 0},
         {"frame_buffer_size": 33},
         {"duplicate_suppression_seconds": 0},

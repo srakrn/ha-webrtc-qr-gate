@@ -69,9 +69,16 @@ MQTT host/port/credentials/TLS, discovery prefix `homeassistant`, topic prefix
 
 - One `FFmpeg` subprocess per stream session, started with `-nostdin`,
   `-rtsp_transport tcp`, `-an`, `-sn`, `-dn`, optional `-hwaccel`, an `fps`
-  filter at `scan_fps`, optional source-pixel `crop`, aspect-preserving
-  `scale`/`pad` to `scan_width`×`scan_height`, and `rawvideo`/`gray` output to
-  stdout. Frames are never written to disk.
+   filter at `scan_fps`, optional `lenscorrection`, optional full-frame pixel
+   `crop`, aspect-preserving `scale`/`pad` to `scan_width`×`scan_height`, and
+   `rawvideo`/`gray` output to stdout. Frames are never written to disk.
+- Lens correction is off by default. Set `SCHIMUDTACCESS_SCAN_LENS_CORRECTION`
+  to `true` and tune `SCHIMUDTACCESS_SCAN_LENS_K1` and
+  `SCHIMUDTACCESS_SCAN_LENS_K2` for the stream. The relative optical center
+  (`SCHIMUDTACCESS_SCAN_LENS_CX`, `SCHIMUDTACCESS_SCAN_LENS_CY`) defaults to
+  `(0.5, 0.5)`. FFmpeg applies the bilinear correction at stream resolution
+  after sampling. If `SCHIMUDTACCESS_SCAN_REGION` is set, recheck its
+  coordinates against the corrected frame before relying on it.
 - A reader thread copies fixed-size gray frames into a bounded `FrameBuffer`
   (default capacity 1). Publishing beyond capacity discards the oldest frame and
   increments a drop counter; the worker discards frames older than

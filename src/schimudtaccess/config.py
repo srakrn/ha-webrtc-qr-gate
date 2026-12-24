@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REGION_RE = re.compile(r"^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$")
@@ -22,7 +22,7 @@ class ConfigurationError(ValueError):
 
 
 class ScanRegion:
-    """Optional crop region expressed in source pixels."""
+    """Optional crop region in full-frame pixels after any lens correction."""
 
     __slots__ = ("height", "width", "x", "y")
 
@@ -43,7 +43,7 @@ class ScanRegion:
             return None
         match = _REGION_RE.fullmatch(value)
         if match is None:
-            raise ValueError("scan region must be 'x,y,width,height' in source pixels")
+            raise ValueError("scan region must be 'x,y,width,height' in full-frame pixels")
         x, y, width, height = (int(part) for part in match.groups())
         return cls(x=x, y=y, width=width, height=height)
 
@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     scan_width: int = 640
     scan_height: int = 480
     scan_region: str = ""
+    scan_lens_correction: bool = False
+    scan_lens_k1: float = Field(default=0.0, ge=-1.0, le=1.0)
+    scan_lens_k2: float = Field(default=0.0, ge=-1.0, le=1.0)
+    scan_lens_cx: float = Field(default=0.5, ge=0.0, le=1.0)
+    scan_lens_cy: float = Field(default=0.5, ge=0.0, le=1.0)
     dry_run: bool = True
     scanner_enabled: bool = False
 
