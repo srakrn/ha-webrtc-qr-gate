@@ -63,7 +63,7 @@
     --shadow-menu: 0 14px 36px rgb(0 0 0 / 40%);
   }
 
-  .logo--schimudt {
+  .logo {
     --logo-red: currentColor;
   }
 }
