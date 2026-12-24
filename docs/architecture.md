@@ -143,12 +143,12 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   `sa:v2:<token>` envelope; only their SHA-256 hex hash is stored, matching
   the scanner's `CredentialCandidate.token_hash`. Legacy v1 tokens/codes
   remain valid.
-- **Types.** `permanent` (no expiry or usage limit), `temporary` (requires
-  `valid_until`), `single_use` (`max_uses=1`), `limited_use` (requires positive
-  `max_uses`) and `recurring` (requires one or more windows). `valid_until` is
-  optional for single-use, limited-use and recurring credentials. Unknown IDs
-  raise `CredentialNotFoundError`; `revoke_credential()` sets `revoked_at`
-  idempotently.
+- **Types.** `permanent` (no usage limit; optional `valid_until`), `temporary`
+  (requires `valid_until`), `single_use` (`max_uses=1`), `limited_use`
+  (requires positive `max_uses`) and `recurring` (requires one or more
+  windows). `valid_until` is optional for every non-temporary credential type.
+  Unknown IDs raise `CredentialNotFoundError`; `revoke_credential()` sets
+  `revoked_at` idempotently.
 - **Validation order and recurring schedules.** `evaluate()` is read-only and
   checks unknown credential, revoked, not yet valid, expired (`valid_until`
   exclusive), usage limit, access-point permission, then recurring schedule.
@@ -219,11 +219,11 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
 
 - Server-rendered FastAPI + Jinja2 pages with inline responsive CSS and no
   frontend framework or external assets: dashboard (`/admin`), credentials
-  list/create/revoke/regenerate/detail (including post-creation expiry editing
-  for non-permanent credentials and token rotation that immediately invalidates
-  old QR codes), one-time created credential page with QR PNG and visitor pass
-  downloads, and filterable audit log (`/admin/audit`). All mutating forms
-  require the per-session CSRF token.
+  list/create/revoke/regenerate/detail (including expiry configuration at
+  creation and post-creation for all credential types, plus token rotation
+  that immediately invalidates old QR codes), one-time created credential page
+  with QR PNG and visitor pass downloads, and filterable audit log
+  (`/admin/audit`). All mutating forms require the per-session CSRF token.
 - OIDC login uses Authorization Code + PKCE S256, signed state/nonce cookie,
   token exchange via `httpx` with `client_secret_basic`, ID-token validation
   against JWKS with asymmetric algorithms only (issuer/audience/expiry/nonce/
@@ -246,9 +246,11 @@ publish interval. See `docs/actions.md`. Phase 4 settings:
   The raw token/payload is shown only once at creation. Visitor passes are
   self-contained downloadable HTML with inline CSS/logo/QR (no admin
   navigation, no external network assets) and a 1080×1920 phone-screen PNG
-  composed with Pillow from the `zxing-cpp` matrix; both formats size the QR
-  as large as fits without scrolling/overflow, and are not persisted; after
-  creation they cannot be regenerated (revoke and reissue).
+  composed with Pillow from the `zxing-cpp` matrix using the bundled Google
+  Sans variable font (with system fallback); both formats size the QR as large
+  as fits without scrolling/overflow, and are not persisted; after creation
+  they cannot be regenerated except by rotating the token on the credential
+  (revoke and reissue the pass).
 - Dashboard calls gate health and shows scanner/camera/HA/service status,
   counters, recent audit events, active credential count and process/host
   resource figures.

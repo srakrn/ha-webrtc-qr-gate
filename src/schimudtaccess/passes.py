@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import struct
 import zlib
 from dataclasses import dataclass
@@ -27,6 +28,9 @@ PASS_PNG_WIDTH = 1080
 PASS_PNG_HEIGHT = 1920
 
 _PASS_LOGO_PATH = Path(__file__).parent / "web" / "static" / "logos" / "schimudtaccess-compact.png"
+_GOOGLE_SANS_FONT_PATH = (
+    Path(__file__).parent / "web" / "static" / "fonts" / "GoogleSans-Variable.ttf"
+)
 _REGULAR_FONT_PATHS = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -63,6 +67,14 @@ class _FontSpec:
 
 @lru_cache(maxsize=64)
 def _load_pass_font(size: int, *, bold: bool) -> _FontSpec:
+    if _GOOGLE_SANS_FONT_PATH.is_file():
+        try:
+            font = ImageFont.truetype(str(_GOOGLE_SANS_FONT_PATH), size)
+            with contextlib.suppress(OSError, ValueError):
+                font.set_variation_by_name("Bold" if bold else "Regular")
+            return _FontSpec(font)
+        except OSError:
+            pass
     paths = _BOLD_FONT_PATHS if bold else _REGULAR_FONT_PATHS
     for candidate in paths:
         if not Path(candidate).is_file():

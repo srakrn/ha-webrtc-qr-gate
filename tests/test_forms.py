@@ -102,6 +102,13 @@ def test_qr_png_is_valid_and_decodable() -> None:
         qr_svg_text(payload, module_scale=0)
 
 
+def test_visitor_pass_png_uses_google_sans_font() -> None:
+    from schimudtaccess.passes import _load_pass_font
+
+    assert _load_pass_font(30, bold=False).font.getname() == ("Google Sans", "Regular")
+    assert _load_pass_font(30, bold=True).font.getname() == ("Google Sans", "Bold")
+
+
 def test_visitor_pass_png_fits_phone_canvas_and_qr_decodes() -> None:
     payload = build_payload(generate_token())
     data = VisitorPassData(

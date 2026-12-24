@@ -527,6 +527,61 @@ def test_credential_creation_form_parses_recurring_windows(tmp_path: Path) -> No
         assert len(credential.recurring_windows) == 2
 
 
+def test_web_sets_permanent_expiry_on_creation_and_updates_or_clears_it(
+    tmp_path: Path,
+) -> None:
+    settings = web_settings(tmp_path)
+    application = create_app(settings)
+    user, token = session_cookie(settings)
+    with TestClient(application) as client:
+        action_set_id = create_entry_action(application)
+        install_session(client, settings, token)
+        form = client.get("/admin/credentials/new")
+        assert 'data-types="permanent temporary single_use limited_use recurring"' in form.text
+
+        created = client.post(
+            "/admin/credentials/new",
+            data={
+                "csrf_token": user.csrf_token,
+                "name": "Permanent with expiry",
+                "credential_type": "permanent",
+                "action_set_id": action_set_id,
+                "valid_from": "",
+                "valid_until": "2027-03-01T10:00",
+                "max_uses": "",
+                "recurring_windows": "",
+                "notes": "",
+            },
+        )
+        assert created.status_code == 200
+        engine = application.state.credential_engine
+        credential = engine.list_credentials()[0]
+        assert credential.valid_until == datetime(2027, 3, 1, 3, 0, tzinfo=UTC)
+
+        detail = client.get(f"/admin/credentials/{credential.id}")
+        assert f"/admin/credentials/{credential.id}/expiry" in detail.text
+        assert 'value="2027-03-01T10:00"' in detail.text
+
+        cleared = client.post(
+            f"/admin/credentials/{credential.id}/expiry",
+            data={"csrf_token": user.csrf_token, "valid_until": ""},
+            follow_redirects=False,
+        )
+        assert cleared.status_code == 303
+        loaded = engine.get_credential(credential.id)
+        assert loaded is not None and loaded.valid_until is None
+
+        updated = client.post(
+            f"/admin/credentials/{credential.id}/expiry",
+            data={"csrf_token": user.csrf_token, "valid_until": "2027-04-01T09:30"},
+            follow_redirects=False,
+        )
+        assert updated.status_code == 303
+        loaded = engine.get_credential(credential.id)
+        assert loaded is not None
+        assert loaded.valid_until == datetime(2027, 4, 1, 2, 30, tzinfo=UTC)
+
+
 def test_web_regenerates_credential_qr_and_revokes_old_code(tmp_path: Path) -> None:
     settings = web_settings(tmp_path)
     application = create_app(settings)
@@ -682,19 +737,22 @@ def test_web_stylesheet_is_served(tmp_path: Path) -> None:
 
 def test_web_brand_logo_assets_are_served(tmp_path: Path) -> None:
     settings = web_settings(tmp_path)
-    names = (
-        "schimudt",
-        "schimudtaccess-horizontal",
-        "schimudtaccess-stacked",
-        "schimudtaccess-compact",
-        "schimudtaccess-mark",
+    passes = (
+        "/static/logos/schimudt",
+        "/static/logos/schimudtaccess-horizontal",
+        "/static/logos/schimudtaccess-stacked",
+        "/static/logos/schimudtaccess-compact",
+        "/static/logos/schimudtaccess-mark",
     )
     with TestClient(create_app(settings)) as client:
-        for name in names:
-            response = client.get(f"/static/logos/{name}.svg")
+        for name in passes:
+            response = client.get(f"{name}.svg")
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("image/svg+xml")
             assert "viewBox=" in response.text
+        font = client.get("/static/fonts/GoogleSans-Variable.ttf")
+        assert font.status_code == 200
+        assert font.content.startswith(b"\x00\x01\x00\x00")
 
 
 def test_web_configures_action_sets_failures_and_credential_assignment(tmp_path: Path) -> None:

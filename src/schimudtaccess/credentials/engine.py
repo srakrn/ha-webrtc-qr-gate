@@ -274,14 +274,9 @@ class CredentialEngine:
                 current = _row_to_credential(row)
                 if current.revoked_at is not None:
                     raise CredentialValidationError("revoked credentials cannot be modified")
-                if current.credential_type is CredentialType.PERMANENT:
-                    raise CredentialValidationError(
-                        "permanent credentials do not have an expiry date"
-                    )
-                if normalized is None:
-                    if current.credential_type is CredentialType.TEMPORARY:
-                        raise CredentialValidationError("temporary credentials require valid_until")
-                else:
+                if normalized is None and current.credential_type is CredentialType.TEMPORARY:
+                    raise CredentialValidationError("temporary credentials require valid_until")
+                if normalized is not None:
                     if normalized <= current.valid_from:
                         raise CredentialValidationError("valid_until must be after valid_from")
                     if normalized <= now:
@@ -746,8 +741,6 @@ def _validate_policy(
         )
 
     if credential_type is CredentialType.PERMANENT:
-        if valid_until is not None:
-            raise CredentialValidationError("permanent credentials cannot have valid_until")
         if max_uses is not None:
             raise CredentialValidationError("permanent credentials cannot have max_uses")
         return None

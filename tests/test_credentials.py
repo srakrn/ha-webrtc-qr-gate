@@ -158,7 +158,6 @@ def test_records_are_persisted_and_reloaded(tmp_path: Path) -> None:
         ({"notes": "x" * 2001}, "at most 2000"),
         ({"notes": "bad\x00notes"}, "NUL"),
         ({"max_uses": 1}, "permanent credentials cannot have max_uses"),
-        ({"valid_until": T0 + timedelta(days=1)}, "permanent credentials cannot have valid_until"),
         ({"valid_from": T0.replace(tzinfo=None)}, "timezone-aware"),
         ({"valid_until": T0.replace(tzinfo=None)}, "timezone-aware"),
     ],
@@ -301,6 +300,15 @@ def test_regenerate_credential_rejects_missing_and_revoked(tmp_path: Path) -> No
         engine.regenerate_credential(revoked.id)
 
 
+def test_permanent_credential_accepts_optional_expiry(tmp_path: Path) -> None:
+    engine, clock = make_engine(tmp_path)
+    issued = create_permanent(engine, valid_until=T0 + timedelta(hours=2))
+    assert issued.credential.valid_until == T0 + timedelta(hours=2)
+    assert engine.evaluate(issued.credential.token_hash).authorised is True
+    clock.advance(hours=2)
+    assert engine.evaluate(issued.credential.token_hash).reason is DenialReason.EXPIRED
+
+
 def test_update_valid_until_handles_optional_and_unsupported_credentials(
     tmp_path: Path,
 ) -> None:
@@ -315,8 +323,8 @@ def test_update_valid_until_handles_optional_and_unsupported_credentials(
     assert engine.update_valid_until(limited.credential.id, None).valid_until is None
 
     permanent = engine.create_credential(name="Permanent", credential_type=CredentialType.PERMANENT)
-    with pytest.raises(CredentialValidationError, match="do not have an expiry"):
-        engine.update_valid_until(permanent.credential.id, expiry)
+    assert engine.update_valid_until(permanent.credential.id, expiry).valid_until == expiry
+    assert engine.update_valid_until(permanent.credential.id, None).valid_until is None
 
     revoked = engine.create_credential(
         name="Revoked",
