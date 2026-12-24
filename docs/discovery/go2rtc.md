@@ -2,6 +2,11 @@
 
 Verified 2026-12-23. Credentials are intentionally omitted from this document.
 
+**2026-12-24 update:** The running go2rtc instance now registers `doorbell_sd`
+instead of `tapo_d235_sd`. The old RTSP path returned 404. The scanner on
+`eich-portainer` received video from `rtsp://10.1.2.96:8554/doorbell_sd`.
+Stream names and configuration described below reflect the original discovery.
+
 ## Running instance
 
 - Container: `hassstack-go2rtc-1` on `eich-portainer` (10.1.2.96).

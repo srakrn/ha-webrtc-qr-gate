@@ -20,6 +20,21 @@ Home Assistant interaction was performed.
 
 ## Phase 1 environment and method
 
+### Portainer VM image smoke test (2026-12-24)
+
+Built `schimudtaccess:7ed0e23` on `eich-portainer` (amd64, FFmpeg 5.1.9).
+An isolated container verified `/healthz`, SQLite readiness, local sign-in
+with TOTP, and access to the lens settings page. Packaged FFmpeg and ZXing
+also decoded a synthetic QR on all three sampled frames with correction on.
+
+The original `tapo_d235_sd` alias returned RTSP 404; the go2rtc stream list
+showed `doorbell_sd` instead. A 35.06 s container dry-run on `doorbell_sd`,
+using K1 = −0.25 and K2 = −0.10 at a 3 FPS sampling setting, scanned 102
+frames (2.91 FPS including startup) with zero scan errors or reconnects.
+CPU was 8.50% of one core, mean detection time was 0.97 ms/frame, and peak
+RSS was 52.97 MiB (Python) and 90.50 MiB (FFmpeg), measured separately.
+No physical QR target was presented.
+
 ### Live D235 lens correction smoke test (2026-12-24)
 
 Two consecutive 25 s CLI dry-runs on the development Mac used the live
